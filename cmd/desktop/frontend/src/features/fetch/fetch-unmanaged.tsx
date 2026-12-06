@@ -4,19 +4,19 @@ import { LibraryService } from "@bindings/cmd/desktop";
 import type { FetchUnmanagedResult, Skill, SkillID, UnmanagedSkill } from "@bindings/internal/library";
 import { unmanagedSourceError } from "@/lib/errors";
 import { messages, useT } from "@/lib/i18n";
-import { currentSnapshot, type LibraryError } from "@/lib/library";
+import { currentSnapshot, useHasWSL, useLoadedSnapshot, type LibraryError } from "@/lib/library";
 import { foundSource, isSearchingSource, retryFindSource, useFoundSources, useSearchingSources } from "@/lib/found-sources";
-import { handOverNote, outsideLinkNote } from "@/lib/unmanaged";
+import { handOverNote, outsideLinkNote, unmanagedSkillName } from "@/lib/unmanaged";
 import { sameNameFetchNote, sameNameInLibrary, twinNote } from "@/lib/same-name";
 import { scopeKey } from "@/lib/scope";
 import { placeNames, scopeLabel } from "@/lib/places";
 import { sourceLabel, sourceWithRef } from "@/lib/source";
-import { shortPath } from "@/lib/paths";
+import { resolveFetchInput, shortPath } from "@/lib/paths";
 import { Modal, ui, useUI } from "@/lib/ui";
 import { flashSkill } from "@/lib/view";
 import { chooseAndInstall } from "@/features/install/install-to";
 import { Button } from "@/components/ui/button";
-import { Field, Hint } from "@/components/ui/field";
+import { Field, FieldError, Hint } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
 import { Notice } from "@/components/ui/notice";
@@ -39,7 +39,8 @@ export async function fetchUnmanaged(skill: UnmanagedSkill) {
       : t.fetchIdenticalOld(library.name, from!, place)
     : undefined;
   // 库里已有同名的技能时确认里说出来：可以作为新技能并存，也可以显式归入其中一个已有技能。
-  const twinSkills = library ? [] : sameNameInLibrary(s, { id: 0, name: skill.name });
+  const skillName = unmanagedSkillName(skill);
+  const twinSkills = library ? [] : sameNameInLibrary(s, { id: 0, name: skillName });
   const twins = twinSkills.map((x) => ({ skill: x, note: twinNote(s, x) }));
   const outside = skill.link_outside && skill.link_target ? outsideLinkNote(shortPath(s, skill.link_target)) : undefined;
   // 别的作用域里是同一个文件夹(这里链过去，或那里链过来，见 UnmanagedSkill.same_folder)的，库一起记为装在那里：确认时说出来。
@@ -82,6 +83,7 @@ function FetchUnmanagedDialog({
 }) {
   const ui = useUI();
   const t = useT();
+  const skillName = unmanagedSkillName(skill);
   // 确认框开着时才在 skills.sh 上找到来源的，用户还没动过链接就补上。
   const foundSources = useFoundSources();
   const searchingSources = useSearchingSources();
@@ -93,11 +95,14 @@ function FetchUnmanagedDialog({
   const link = same || adoptInto ? "" : (edited ?? skill.source_input ?? found ?? "");
   const [error, setError] = useState<LibraryError>();
   const [busy, setBusy] = useState(false);
+  const home = useLoadedSnapshot()?.info.home_dir ?? "";
+  const wsl = useHasWSL();
   const input = link.trim();
+  const resolvedInput = !same && !adoptInto && input ? resolveFetchInput(input, home, wsl) : null;
   // 来源记录里的分支只跟着它认出的那个来源走;用户改了链接就不再带上。
   const ref = input && input === skill.source_input ? skill.source_ref : undefined;
   const submit = async () => {
-    if (busy) return;
+    if (busy || resolvedInput?.error) return;
     setBusy(true);
     setError(undefined);
     const r = await ui.run(
@@ -106,7 +111,7 @@ function FetchUnmanagedDialog({
           scope: skill.scope,
           directory: skill.directory,
           name: skill.name,
-          source_input: adoptInto ? undefined : input || undefined,
+          source_input: adoptInto ? undefined : resolvedInput?.path,
           source_ref: adoptInto ? undefined : ref,
           adopt_into: adoptInto || undefined,
         }),
@@ -122,7 +127,7 @@ function FetchUnmanagedDialog({
       footer={
         <>
           <Button onClick={() => close()}>{t.common.cancel}</Button>
-          <Button variant="primary" onClick={() => void submit()} disabled={busy} autoFocus>
+          <Button variant="primary" onClick={() => void submit()} disabled={busy || !!resolvedInput?.error} autoFocus>
             {t.actions.fetch}
           </Button>
         </>
@@ -143,9 +148,9 @@ function FetchUnmanagedDialog({
           {!adoptInto && (
             <Notice alert className="unmanaged-same-name">
               {t.actions.sameNameTwins(
-                skill.name,
+                skillName,
                 twins.map((x) => x.note),
-                sameNameFetchNote(skill.name, !!input),
+                sameNameFetchNote(skillName, !!input),
               )}
             </Notice>
           )}
@@ -155,7 +160,7 @@ function FetchUnmanagedDialog({
               value={adoptInto ? String(adoptInto) : ""}
               onChange={(e) => setAdoptInto(Number(e.target.value) || 0)}
             >
-              <option value="">{t.actions.adoptIntoNew(skill.name)}</option>
+              <option value="">{t.actions.adoptIntoNew(skillName)}</option>
               {twins.map((x) => (
                 <option key={x.skill.id} value={x.skill.id}>
                   {t.actions.adoptIntoExisting(x.skill.name, x.note)}
@@ -176,6 +181,7 @@ function FetchUnmanagedDialog({
               onChange={(e) => setLink(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && void submit()}
             />
+            {resolvedInput?.error && <FieldError>{resolvedInput.error}</FieldError>}
           </Field>
           <Hint className="unmanaged-source-note flex items-center gap-2">
             <span>{input ? t.actions.sourceNote(input === found, sourceWithRef(input, ref)) : t.actions.noSourceNote}</span>
@@ -189,7 +195,7 @@ function FetchUnmanagedDialog({
       )}
       {error && (
         <Notice alert className="unmanaged-error whitespace-pre-line">
-          {unmanagedSourceError(error, skill.name)}
+          {unmanagedSourceError(error, skillName)}
         </Notice>
       )}
     </Modal>

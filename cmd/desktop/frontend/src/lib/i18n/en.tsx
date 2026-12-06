@@ -1452,9 +1452,16 @@ export const en = {
     kindWellKnown: "well-known index",
     kindLocal: "Local directory",
     kindUnknown: "Unknown Source",
-    fetched: (names: string[], here: boolean) =>
-      `Fetched ${count(names.length, "skill")}: ${firstNames(names)}${here ? "" : ", now in the Library"}; not installed for any Agent yet`,
+    fetched: (names: string[], here: boolean, linked = 0, uninstalled = names.length) => {
+      const allLinked = linked > 0 && linked === names.length;
+      const head = allLinked
+        ? `Linked ${count(names.length, "existing skill")} to this Source: ${firstNames(names)}${here ? "" : ", in the Library"}`
+        : `Fetched ${count(names.length, "skill")}: ${firstNames(names)}${here ? "" : ", now in the Library"}${linked > 0 ? ` (${linked} linked to existing)` : ""}`;
+      if (uninstalled === 0) return head;
+      return `${head}; ${uninstalled === names.length ? "not installed for any Agent yet" : `${uninstalled} not installed for any Agent yet`}`;
+    },
     installTo: "Install to…",
+    installElsewhere: "Install elsewhere…",
     alreadyTitle: "A skill with the same name from the same Source is already in the Library; to get new content, click “Update” in the skill's details",
     already: "Fetched",
     matchesExisting: "Links existing skill",

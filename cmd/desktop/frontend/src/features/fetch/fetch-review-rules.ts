@@ -1,6 +1,6 @@
 // 入库预览(fetch-review.tsx)里的判断：分组标题上的勾选，勾上的候选提到了哪些没勾的候选。默认勾哪些见 lib/consent.ts 的 defaultCandidates。
 // 不碰界面、不调技能库，单元测试见 fetch-review-rules.test.ts。
-import type { Candidate, Skill } from "@bindings/internal/library";
+import type { Candidate, Skill, SkillID } from "@bindings/internal/library";
 import type { Snapshot } from "@/lib/library";
 import { sameNameInLibrary } from "@/lib/same-name";
 
@@ -29,4 +29,21 @@ export function unpickedMentions(s: Snapshot | undefined, candidates: Candidate[
     const other = candidates.find((x) => !x.fetched && x.name === name);
     return !selected.has(name) && !!other && libraryTwins(s, other).length === 0;
   });
+}
+
+// fetchResultSummary 统计本次 Fetch 返回的技能里，有几个是直接接上了库里已有的无来源技能、几个还没装到任何 Agent(按 Fetch 前的快照判断，避免新建和已有混淆)。
+export function fetchResultSummary(
+  s: Snapshot | undefined,
+  candidates: Candidate[],
+  fetched: Pick<Skill, "id">[],
+): { linked: number; uninstalled: number } {
+  const existing = new Set<SkillID>(s?.skills.map((x) => x.id) ?? []);
+  for (const c of candidates) {
+    if (c.matches_skill_id) existing.add(c.matches_skill_id);
+  }
+  const installed = new Set<SkillID>(s?.skillScopes.map((x) => x.skill_id) ?? []);
+  return {
+    linked: fetched.filter((x) => existing.has(x.id)).length,
+    uninstalled: fetched.filter((x) => !installed.has(x.id)).length,
+  };
 }

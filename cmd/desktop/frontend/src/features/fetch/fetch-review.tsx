@@ -29,7 +29,7 @@ import { Notice } from "@/components/ui/notice";
 import { Spinner } from "@/components/ui/spinner";
 import { MARK_DRAWN_MS } from "@/components/ui/status-mark";
 import { AuditBadge } from "./audit";
-import { libraryTwins, toggleCandidates, unpickedMentions } from "./fetch-review-rules";
+import { fetchResultSummary, libraryTwins, toggleCandidates, unpickedMentions } from "./fetch-review-rules";
 import { Diagnostics, WSLBadge } from "@/components/app/parts";
 
 interface FetchReviewProps {
@@ -89,13 +89,18 @@ export function FetchReview({ preview, onlyNew = false, onClose, onBack }: Fetch
     if (fetching) return;
     setFetching("running");
     const names = [...selected];
+    const before = s;
     const fetched = await ui.run(() => LibraryService.Fetch(preview.id, names));
     if (!fetched) return setFetching(null);
-    // 入库只是放进技能库，还没有 Agent 能用：提示里说清停在哪，给下一步"装到…"。
+    // 入库只是放进技能库(新技能还没有 Agent 能用，接上已有技能的保留原安装)：提示里说清停在哪，给下一步「装到… / 装到别处…」。
     const ids = fetched.map((x) => x.id);
     // 在技能库页上时，刚入库的几行展开、滚到、闪一下;别的页上提示里写出名字。
     const here = useView.getState().page.kind === "all";
-    ui.toast(t.fetched(fetched.map((x) => x.name), here), "ok", { label: t.installTo, onClick: () => void chooseAndInstall(ids, pageInstallTarget(useView.getState().page)) });
+    const { linked, uninstalled } = fetchResultSummary(before, candidates, fetched);
+    ui.toast(t.fetched(fetched.map((x) => x.name), here, linked, uninstalled), "ok", {
+      label: uninstalled === 0 ? t.installElsewhere : t.installTo,
+      onClick: () => void chooseAndInstall(ids, pageInstallTarget(useView.getState().page)),
+    });
     setFetching("done");
     await new Promise((r) => window.setTimeout(r, MARK_DRAWN_MS + 100));
     onClose();

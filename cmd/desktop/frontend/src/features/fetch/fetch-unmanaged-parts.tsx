@@ -1,12 +1,12 @@
 // 一次确认入库未纳管技能时用到的辅助：几个小标记、入库后的提示，以及按来源分批入库(来源的分组键、最终用的来源、入库请求见 fetch-unmanaged-rules.ts)。
-import type { FetchedUnmanagedSkill, PlannedUnmanagedSkill } from "@bindings/internal/library";
+import { ErrorCode, type FetchedUnmanagedSkill, type PlannedUnmanagedSkill } from "@bindings/internal/library";
 import { LibraryService } from "@bindings/cmd/desktop";
 import { messages, useT } from "@/lib/i18n";
 import { type LibraryError, toLibraryError } from "@/lib/library";
 import { homePath } from "@/lib/paths";
 import { sameNameFetchNote } from "@/lib/same-name";
 import { Badge } from "@/components/ui/badge";
-import { fetchBatches, itemOf, keyOf, outsideTarget, sourceOf } from "./fetch-unmanaged-rules";
+import { fetchBatches, itemOf, keyOf, outsideTarget, sourceOf, type SourcePathContext } from "./fetch-unmanaged-rules";
 
 export function OutsideBadge({ planned, home }: { planned: PlannedUnmanagedSkill; home: string }) {
   const t = useT().unmanaged;
@@ -44,15 +44,25 @@ export function fetchedMessage(done: FetchedUnmanagedSkill[]): string {
 export async function fetchInBatches(
   items: { planned: PlannedUnmanagedSkill; link?: string }[],
   onBatch: (key: string) => void,
+  path?: SourcePathContext,
 ): Promise<{ done: FetchedUnmanagedSkill[]; lost: Failed[] }> {
   const done: FetchedUnmanagedSkill[] = [];
   const lost: Failed[] = [];
   const fail = ({ planned, link }: (typeof items)[number], error: LibraryError) =>
-    lost.push({ key: keyOf(planned), planned, error, link: sourceOf(planned, link).input ?? "", busy: false });
-  for (const [key, members] of fetchBatches(items)) {
+    lost.push({ key: keyOf(planned), planned, error, link: (link ?? planned.source_input ?? "").trim(), busy: false });
+  const valid: typeof items = [];
+  for (const item of items) {
+    const resolved = sourceOf(item.planned, item.link, path);
+    if (resolved.error) {
+      fail(item, { code: ErrorCode.InvalidArgument, message: resolved.error, details: { field: "source_input" } });
+      continue;
+    }
+    valid.push(item);
+  }
+  for (const [key, members] of fetchBatches(valid, path)) {
     onBatch(key);
     try {
-      const results = (await LibraryService.FetchUnmanagedSkills({ skills: members.map((m) => itemOf(m.planned, m.link)) })) ?? [];
+      const results = (await LibraryService.FetchUnmanagedSkills({ skills: members.map((m) => itemOf(m.planned, m.link, path)) })) ?? [];
       results.forEach((r, n) => (r.error ? fail(members[n], r.error) : done.push(r)));
     } catch (err) {
       const error = toLibraryError(err);

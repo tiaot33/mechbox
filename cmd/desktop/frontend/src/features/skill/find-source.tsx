@@ -5,12 +5,13 @@ import { LibraryService } from "@bindings/cmd/desktop";
 import { ErrorCode, type Skill, type SkillSourceCandidate } from "@bindings/internal/library";
 import { attachSourceError, describeError } from "@/lib/errors";
 import { useT } from "@/lib/i18n";
-import { toLibraryError, type LibraryError } from "@/lib/library";
+import { toLibraryError, useHasWSL, useLoadedSnapshot, type LibraryError } from "@/lib/library";
+import { resolveFetchInput } from "@/lib/paths";
 import { Modal, ui, useUI } from "@/lib/ui";
 import { openDrawer } from "@/lib/view";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Field, Hint } from "@/components/ui/field";
+import { Field, FieldError, Hint } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Notice } from "@/components/ui/notice";
 
@@ -28,6 +29,9 @@ function FindSourceDialog({ skill, replace, close }: { skill: Skill; replace: bo
   const [manualInput, setManualInput] = useState("");
   const [attachError, setAttachError] = useState<LibraryError>();
   const [attaching, setAttaching] = useState<string>();
+  const home = useLoadedSnapshot()?.info.home_dir ?? "";
+  const wsl = useHasWSL();
+  const manual = resolveFetchInput(manualInput, home, wsl);
 
   const search = useCallback(async () => {
     setLoading(true);
@@ -47,14 +51,14 @@ function FindSourceDialog({ skill, replace, close }: { skill: Skill; replace: bo
     void search();
   }, [search]);
 
-  const bind = async (input: string) => {
+  const bind = async (input: string, display = input) => {
     const trimmed = input.trim();
     if (!trimmed || attaching) return;
     setAttaching(trimmed);
     setAttachError(undefined);
     const saved = await ui.run(() => LibraryService.AttachSource({ skill_id: skill.id, source_input: trimmed, replace: replace || undefined }), {
       label: d.attachingSource(skill.name),
-      success: d.attachedSource(skill.name, trimmed),
+      success: d.attachedSource(skill.name, display.trim() || trimmed),
       onError: (err) => {
         setAttachError(err);
         const other = err.code === ErrorCode.AlreadyExists ? err.details?.skill_id : undefined;
@@ -66,6 +70,10 @@ function FindSourceDialog({ skill, replace, close }: { skill: Skill; replace: bo
     });
     setAttaching(undefined);
     if (saved) close();
+  };
+
+  const bindManual = () => {
+    if (manual?.path) void bind(manual.path, manualInput.trim());
   };
 
   return (
@@ -125,13 +133,17 @@ function FindSourceDialog({ skill, replace, close }: { skill: Skill; replace: bo
             className="find-source-manual flex-1 font-mono"
             value={manualInput}
             placeholder={d.findSourceManualPlaceholder}
-            onChange={(e) => setManualInput(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && void bind(manualInput)}
+            onChange={(e) => {
+              setManualInput(e.target.value);
+              setAttachError(undefined);
+            }}
+            onKeyDown={(e) => e.key === "Enter" && bindManual()}
           />
-          <Button variant="primary" className="shrink-0" disabled={!manualInput.trim() || !!attaching} onClick={() => void bind(manualInput)}>
+          <Button variant="primary" className="shrink-0" disabled={!manual?.path || !!attaching} onClick={bindManual}>
             {d.attachSource}
           </Button>
         </div>
+        {manual?.error && <FieldError>{manual.error}</FieldError>}
       </Field>
       {attachError && (
         <Notice alert className="find-source-attach-error whitespace-pre-line">

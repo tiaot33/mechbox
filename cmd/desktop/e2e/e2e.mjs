@@ -5241,6 +5241,88 @@ await step("拉回另一台机器的库：技能详情关上，没保存的备�
   }
 });
 
+// ============ 手动来源路径展开与入库预览接上已有技能 ============
+group("source-path-and-adopt", []);
+await step("手动填来源支持 ~ 本地目录并拦截 ./ 相对路径，入库预览接上已安装无来源技能不误报未安装", async () => {
+  const claudeGlobal = path.join(HOME, ".claude", "skills");
+  for (const [dir, name] of [
+    ["spa-src", "spa-unmanaged"],
+    ["spa-src", "spa-attach"],
+    ["spa-adopt-src", "spa-adopt"],
+  ]) {
+    const content = `---\nname: ${name}\ndescription: "${name} fixture"\n---\n# ${name}\n`;
+    fs.mkdirSync(path.join(HOME, "code", dir, name), { recursive: true });
+    fs.writeFileSync(path.join(HOME, "code", dir, name, "SKILL.md"), content);
+    fs.mkdirSync(path.join(claudeGlobal, name), { recursive: true });
+    fs.writeFileSync(path.join(claudeGlobal, name, "SKILL.md"), content);
+  }
+  const unmanaged = (name) => page.locator(".unmanaged-row", { has: page.locator(".unmanaged-name", { hasText: new RegExp(`^${name}$`) }) });
+  await refocus();
+  await settle();
+  await selectScope("Claude Code");
+
+  // 1. 单条未纳管入库：./ 相对路径被拦下，~/ 展开为本地目录并入库。
+  await btn(unmanaged("spa-unmanaged"), "入库").click();
+  await modal().locator('[data-slot="dialog-title"]', { hasText: "入库「spa-unmanaged」" }).waitFor();
+  await modal().locator(".unmanaged-source").fill("./code/spa-src");
+  assert((await modal().locator('[data-slot="field-error"]').count()) === 1, "未纳管入库填相对路径应提示");
+  assert(await btn(modal(), "入库").isDisabled(), "未纳管入库填相对路径时不能提交");
+  await modal().locator(".unmanaged-source").fill("~/code/spa-src");
+  assert((await modal().locator('[data-slot="field-error"]').count()) === 0, "未纳管入库填 ~ 路径不应提示");
+  await btn(modal(), "入库").click();
+  await toast("已入库「spa-unmanaged」，跟着");
+  await settle();
+
+  // 2. 查找来源 / 更换来源：./ 相对路径被拦下，~/ 展开为本地目录，且允许更换回自身原来源。
+  await btn(unmanaged("spa-attach"), "入库").click();
+  await modal().locator('[data-slot="dialog-title"]', { hasText: "入库「spa-attach」" }).waitFor();
+  await modal().locator(".unmanaged-source").fill("");
+  await btn(modal(), "入库").click();
+  await toast("已入库「spa-attach」，文件夹原样没动");
+  await settle();
+
+  await openDrawer("spa-attach");
+  await btn(drawer(), "查找来源").click();
+  await modal().locator('[data-slot="dialog-title"]', { hasText: "为「spa-attach」查找来源" }).waitFor();
+  await modal().locator(".find-source-manual").fill("./code/spa-src");
+  assert((await modal().locator('[data-slot="field-error"]').count()) === 1, "查找来源填相对路径应提示");
+  assert(await btn(modal(), "接上来源").isDisabled(), "查找来源填相对路径时不能提交");
+  await modal().locator(".find-source-manual").fill("~/code/spa-src");
+  assert((await modal().locator('[data-slot="field-error"]').count()) === 0, "查找来源填 ~ 路径不应提示");
+  await btn(modal(), "接上来源").click();
+  await toast("「spa-attach」已接上 ~/code/spa-src");
+  await settle();
+
+  await btn(drawer(), "更换来源").click();
+  await modal().locator('[data-slot="dialog-title"]', { hasText: "为「spa-attach」更换来源" }).waitFor();
+  await modal().locator(".find-source-manual").fill("~/code/spa-src");
+  await btn(modal(), "接上来源").click();
+  await toast("「spa-attach」已接上 ~/code/spa-src");
+  await settle();
+  await closeDrawer();
+
+  // 3. 入库预览接上已安装的无来源技能：提示写明为已有技能接上来源，不误报「还没装到任何 Agent」。
+  await btn(unmanaged("spa-adopt"), "入库").click();
+  await modal().locator('[data-slot="dialog-title"]', { hasText: "入库「spa-adopt」" }).waitFor();
+  await modal().locator(".unmanaged-source").fill("");
+  await btn(modal(), "入库").click();
+  await toast("已入库「spa-adopt」，文件夹原样没动");
+  await settle();
+
+  await openFetch();
+  await modal().locator('[data-slot="input"]').first().fill("~/code/spa-adopt-src");
+  await btn(modal(), "入库预览").click();
+  await modal().locator('[data-slot="dialog-title"]', { hasText: "入库预览" }).waitFor({ timeout: 20000 });
+  assert((await modal().locator(".candidate-matches-skill", { hasText: "接上已有技能" }).count()) === 1, "应标记接上已有技能");
+  await btn(modal(), "入库所选").click();
+  await toast("已为 1 个已有技能接上来源：spa-adopt，在「技能库」里");
+  const adoptedToast = (await page.locator('[data-slot="toast"][data-state="open"]').textContent()) ?? "";
+  assert(!adoptedToast.includes("还没装到任何 Agent"), `已安装的无来源技能不应提示未安装:${adoptedToast}`);
+  assert.equal(await page.locator('[data-slot="toast"][data-state="open"] button', { hasText: "装到别处…" }).count(), 1, "已装技能提示按钮应为装到别处…");
+  await settle();
+  await clearScope();
+});
+
 // ============ 卸载 Mechbox(最后一步：卸载后 server 退出) ============
 group("uninstall", []);
 await step("卸载 Mechbox：现查被改过的几处，移走其余的，退出后删除数据库", async () => {

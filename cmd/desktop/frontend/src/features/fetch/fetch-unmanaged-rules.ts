@@ -2,7 +2,13 @@
 // 同名不同内容的单列，勾上的里哪些要另外提醒，确认后按来源怎么分批。默认勾哪些见 lib/consent.ts 的 fetchPlan。
 // 不碰界面、不调技能库，单元测试见 fetch-unmanaged-rules.test.ts。
 import type { PlannedUnmanagedSkill, UnmanagedFetchItem } from "@bindings/internal/library";
+import { resolveFetchInput } from "@/lib/paths";
 import { repoOwned } from "@/lib/unmanaged";
+
+export interface SourcePathContext {
+  home: string;
+  wsl: boolean;
+}
 
 export const noSource = "";
 
@@ -28,26 +34,32 @@ export function keyOf(planned: PlannedUnmanagedSkill): string {
   return foldersOf(planned)[0]?.folder ?? planned.name;
 }
 
-// sourceOf 是一条最终用的来源：用户改过链接就用改过的(留空就是没有来源);来源记录里的分支只跟着它认出的那个来源走。
+// sourceOf 是一条最终用的来源：用户改过链接就用改过的(留空就是没有来源);给了 path 时按入库输入框规则展开 ~ / WSL 路径并拦截相对路径;
+// 来源记录里的分支只跟着它认出的那个来源走。
 export function sourceOf(
   planned: PlannedUnmanagedSkill,
   link?: string,
-): { input?: string; ref?: string } {
+  path?: SourcePathContext,
+): { input?: string; ref?: string; error?: string } {
   if (link === undefined)
     return { input: planned.source_input, ref: planned.source_ref };
-  const input = link.trim();
+  const text = link.trim();
+  if (!text) return { input: undefined, ref: undefined };
+  const resolved = path ? resolveFetchInput(text, path.home, path.wsl) : { path: text };
+  if (resolved?.error) return { input: text, error: resolved.error };
+  const input = resolved?.path ?? text;
   return {
-    input: input || undefined,
-    ref:
-      input && input === planned.source_input ? planned.source_ref : undefined,
+    input,
+    ref: input === planned.source_input ? planned.source_ref : undefined,
   };
 }
 
 export function itemOf(
   planned: PlannedUnmanagedSkill,
   link?: string,
+  path?: SourcePathContext,
 ): UnmanagedFetchItem {
-  const { input, ref } = sourceOf(planned, link);
+  const { input, ref } = sourceOf(planned, link, path);
   return {
     folders: foldersOf(planned).map((f) => ({ scope: f.scope, directory: f.directory, name: f.name })),
     source_input: input,
@@ -85,10 +97,10 @@ export function pickedNotes(plan: PlannedUnmanagedSkill[], picked: ReadonlySet<n
 }
 
 // fetchBatches 把要入库的几条按最终用的来源分批(同一个来源只读一次),键是 sourceKey;没有来源的一批在最后，其余照出现的先后。
-export function fetchBatches<T extends { planned: PlannedUnmanagedSkill; link?: string }>(items: T[]): [string, T[]][] {
+export function fetchBatches<T extends { planned: PlannedUnmanagedSkill; link?: string }>(items: T[], path?: SourcePathContext): [string, T[]][] {
   const batches = new Map<string, T[]>();
   for (const item of items) {
-    const { input, ref } = sourceOf(item.planned, item.link);
+    const { input, ref } = sourceOf(item.planned, item.link, path);
     const key = sourceKey(input, ref);
     batches.set(key, [...(batches.get(key) ?? []), item]);
   }

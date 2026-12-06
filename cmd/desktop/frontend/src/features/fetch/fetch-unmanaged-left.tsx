@@ -1,7 +1,7 @@
 // 一次确认入库之后，还有没入库的技能时的那一屏。
 import { useState } from "react";
 import { LibraryService } from "@bindings/cmd/desktop";
-import type { FetchedUnmanagedSkill, PlannedUnmanagedSkill } from "@bindings/internal/library";
+import { ErrorCode, type FetchedUnmanagedSkill, type PlannedUnmanagedSkill } from "@bindings/internal/library";
 import { unmanagedSourceError } from "@/lib/errors";
 import { useT } from "@/lib/i18n";
 import { toLibraryError } from "@/lib/library";
@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { ListBox, ListRow } from "@/components/ui/list";
 import { Notice } from "@/components/ui/notice";
 import { fetchedMessage, type Failed } from "./fetch-unmanaged-parts";
-import { itemOf } from "./fetch-unmanaged-rules";
+import { itemOf, sourceOf, type SourcePathContext } from "./fetch-unmanaged-rules";
 import { markFresh, useView } from "@/lib/view";
 
 // LeftDialog 是入库之后还有没入库的技能时的那一屏：列出原因，改来源链接后可以逐个重试，清空链接就作为没有来源的技能入库。
@@ -20,11 +20,13 @@ export function LeftDialog({
   fetched: initialFetched,
   failed: initialFailed,
   agentNames,
+  path,
   close,
 }: {
   fetched: FetchedUnmanagedSkill[];
   failed: Failed[];
   agentNames: (planned: PlannedUnmanagedSkill) => string;
+  path?: SourcePathContext;
   close: () => void;
 }) {
   const t = useT().unmanaged;
@@ -43,11 +45,16 @@ export function LeftDialog({
     );
   const retry = async (f: Failed) => {
     if (f.busy) return;
+    const resolved = sourceOf(f.planned, f.link, path);
+    if (resolved.error) {
+      update(f.key, { busy: false, error: { code: ErrorCode.InvalidArgument, message: resolved.error, details: { field: "source_input" } } });
+      return;
+    }
     update(f.key, { busy: true });
     try {
       const [r] =
         (await LibraryService.FetchUnmanagedSkills({
-          skills: [itemOf(f.planned, f.link)],
+          skills: [itemOf(f.planned, f.link, path)],
         })) ?? [];
       if (r?.error) {
         update(f.key, { busy: false, error: r.error });

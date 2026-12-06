@@ -2,7 +2,8 @@
 import { describe, expect, it } from "vitest";
 import type { Candidate, Skill } from "@bindings/internal/library";
 import type { Snapshot } from "@/lib/library";
-import { libraryTwins, toggleCandidates, unpickedMentions } from "./fetch-review-rules";
+import { messages } from "@/lib/i18n";
+import { fetchResultSummary, libraryTwins, toggleCandidates, unpickedMentions } from "./fetch-review-rules";
 
 const candidate = (name: string, extra: Partial<Candidate> = {}) => ({ name, path: name, ...extra }) as Candidate;
 
@@ -38,5 +39,53 @@ describe("勾上的候选提到的没勾的候选", () => {
   it("没勾上的候选不说;库里的技能还没读到时不认同名", () => {
     expect(unpickedMentions(s, candidates, new Set(), candidates[0])).toEqual([]);
     expect(unpickedMentions(undefined, candidates, new Set(["a"]), candidates[0])).toEqual(["b", "c", "lib"]);
+  });
+});
+
+describe("入库完成提示摘要", () => {
+  const s = {
+    skills: [
+      { id: 10, name: "installed-old" } as Skill,
+      { id: 11, name: "unused-old" } as Skill,
+    ],
+    skillScopes: [{ skill_id: 10 }],
+  } as unknown as Snapshot;
+
+  it("区分全新入库、接上已有且已安装技能、接上已有未安装技能以及混合入库", () => {
+    const candidates = [
+      candidate("fresh"),
+      candidate("installed-old", { matches_skill_id: 10 }),
+      candidate("unused-old", { matches_skill_id: 11 }),
+    ];
+    const t = messages().review;
+
+    const allNew = fetchResultSummary(s, candidates, [{ id: 20 }, { id: 21 }]);
+    expect(allNew).toEqual({ linked: 0, uninstalled: 2 });
+    expect(t.fetched(["a", "b"], true, allNew.linked, allNew.uninstalled)).toBe("已入库 2 个技能：a、b；还没装到任何 Agent");
+
+    const linkedInstalled = fetchResultSummary(s, candidates, [{ id: 10 }]);
+    expect(linkedInstalled).toEqual({ linked: 1, uninstalled: 0 });
+    expect(t.fetched(["installed-old"], false, linkedInstalled.linked, linkedInstalled.uninstalled)).toBe(
+      "已为 1 个已有技能接上来源：installed-old，在「技能库」里",
+    );
+    expect(t.fetched(["installed-old"], true, linkedInstalled.linked, linkedInstalled.uninstalled)).toBe(
+      "已为 1 个已有技能接上来源：installed-old",
+    );
+
+    const linkedUnused = fetchResultSummary(s, candidates, [{ id: 11 }]);
+    expect(linkedUnused).toEqual({ linked: 1, uninstalled: 1 });
+    expect(t.fetched(["unused-old"], true, linkedUnused.linked, linkedUnused.uninstalled)).toBe(
+      "已为 1 个已有技能接上来源：unused-old；还没装到任何 Agent",
+    );
+
+    const mixed = fetchResultSummary(s, candidates, [{ id: 20 }, { id: 10 }]);
+    expect(mixed).toEqual({ linked: 1, uninstalled: 1 });
+    expect(t.fetched(["fresh", "installed-old"], true, mixed.linked, mixed.uninstalled)).toBe(
+      "已入库 2 个技能：fresh、installed-old（其中 1 个接上了已有技能）；其中 1 个还没装到任何 Agent",
+    );
+  });
+
+  it("同名候选排除会直接接上来源的已有无来源技能", () => {
+    expect(libraryTwins(s, candidate("installed-old", { matches_skill_id: 10 }))).toEqual([]);
   });
 });

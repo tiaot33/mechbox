@@ -25,6 +25,21 @@ describe("一条最终用的来源", () => {
     expect(keyOf(p)).toBe("/home/.claude/skills/a");
     expect(keyOf(planned("b", { folders: [] }))).toBe("b");
   });
+
+  it("提供主目录上下文时展开 ~ 与 WSL 路径，并拦截相对路径", () => {
+    const unix = { home: "/Users/me", wsl: false };
+    expect(sourceOf(p, "~/code/my-skills", unix)).toEqual({ input: "/Users/me/code/my-skills", ref: undefined });
+    expect(itemOf(p, "~/code/my-skills", unix)).toEqual({
+      folders: [{ scope, name: "a" }],
+      source_input: "/Users/me/code/my-skills",
+      source_ref: undefined,
+    });
+    expect(sourceOf(p, "./local", unix).error).toBeTruthy();
+
+    const wsl = { home: "\\\\wsl.localhost\\Ubuntu\\home\\me", wsl: true };
+    expect(sourceOf(p, "~/skills", wsl)).toEqual({ input: "\\\\wsl.localhost\\Ubuntu\\home\\me\\skills", ref: undefined });
+    expect(sourceOf(p, "/home/me/skills", wsl)).toEqual({ input: "\\\\wsl.localhost\\Ubuntu\\home\\me\\skills", ref: undefined });
+  });
 });
 
 describe("确认框里怎么分组", () => {
@@ -71,6 +86,17 @@ describe("确认后按来源分批", () => {
       [sourceKey("x/repo"), ["b", "c"]],
       [sourceKey("y/repo"), ["d"]],
       [noSource, ["a"]],
+    ]);
+  });
+
+  it("同一本地目录用 ~ 和绝对路径写时按展开后的路径合在同一批", () => {
+    const unix = { home: "/Users/me", wsl: false };
+    const items = [
+      { planned: planned("a"), link: "~/code/my-skills" },
+      { planned: planned("b"), link: "/Users/me/code/my-skills" },
+    ];
+    expect(fetchBatches(items, unix).map(([key, members]) => [key, members.map((m) => m.planned.name)])).toEqual([
+      [sourceKey("/Users/me/code/my-skills"), ["a", "b"]],
     ]);
   });
 });

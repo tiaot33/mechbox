@@ -1379,9 +1379,17 @@ export const zh = {
     kindWellKnown: "well-known 索引",
     kindLocal: "本地目录",
     kindUnknown: "未知来源",
-    fetched: (names: string[], here: boolean) =>
-      `已入库 ${names.length} 个技能：${firstNames(names)}${here ? "" : "，在「技能库」里"}；还没装到任何 Agent`,
+    fetched: (names: string[], here: boolean, linked = 0, uninstalled = names.length) => {
+      const place = here ? "" : "，在「技能库」里";
+      const allLinked = linked > 0 && linked === names.length;
+      const head = allLinked
+        ? `已为 ${names.length} 个已有技能接上来源：${firstNames(names)}${place}`
+        : `已入库 ${names.length} 个技能：${firstNames(names)}${place}${linked > 0 ? `（其中 ${linked} 个接上了已有技能）` : ""}`;
+      if (uninstalled === 0) return head;
+      return `${head}；${uninstalled === names.length ? "还没装到任何 Agent" : `其中 ${uninstalled} 个还没装到任何 Agent`}`;
+    },
     installTo: "装到…",
+    installElsewhere: "装到别处…",
     alreadyTitle: "同一来源的同名技能已在库中；要取新内容请在技能详情里点「更新」",
     already: "已入库",
     matchesExisting: "接上已有技能",

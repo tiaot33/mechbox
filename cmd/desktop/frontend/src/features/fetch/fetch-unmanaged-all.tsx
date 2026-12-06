@@ -13,7 +13,7 @@ import {
 } from "@bindings/internal/library";
 import { describeError, unmanagedSourceError } from "@/lib/errors";
 import { messages, useT } from "@/lib/i18n";
-import { reloadLibrary, toLibraryError, useLoadedSnapshot } from "@/lib/library";
+import { reloadLibrary, toLibraryError, useHasWSL, useLoadedSnapshot } from "@/lib/library";
 import { useFoundSources, withFoundSource } from "@/lib/found-sources";
 import { fetchPlan, sameFolderElsewhere, toggleFetchGroup } from "@/lib/consent";
 import { agentNameIn, placeNames, scopeLabel } from "@/lib/places";
@@ -138,6 +138,8 @@ function FetchUnmanagedDialog({
 }) {
   const ui = useUI();
   const t = useT().unmanaged;
+  const wsl = useHasWSL();
+  const path = { home, wsl };
   // 来源记录认不出来源的，在 skills.sh 上找到来源后补上，和来源记录认出的一样预填、分组。
   const sources = useFoundSources();
   const plan = useMemo(() => listed.map((p) => withFoundSource(sources, p)), [listed, sources]);
@@ -180,6 +182,7 @@ function FetchUnmanagedDialog({
     const { done, lost } = await fetchInBatches(
       chosen.map((i) => ({ planned: plan[i], link: links.get(i) })),
       (key) => setProgress(key === noSource ? t.fetchingNoSource : t.reading(key.split("\n")[0])),
+      path,
     );
     setProgress(undefined);
     ui.reload();
@@ -193,7 +196,7 @@ function FetchUnmanagedDialog({
     setLeft({ fetched: done, failed: lost });
   };
 
-  if (left) return <LeftDialog fetched={left.fetched} failed={left.failed} agentNames={agentNames} close={close} />;
+  if (left) return <LeftDialog fetched={left.fetched} failed={left.failed} agentNames={agentNames} path={path} close={close} />;
 
   // edit 是第 i 条的来源链接怎么改，见 SourceEdit。
   const edit = (i: number): SourceEdit => ({
