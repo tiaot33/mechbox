@@ -1704,6 +1704,7 @@ export const en = {
     sourceFolderHeading: "Local Source folder",
     sourceFolderWriteBack: "Also write changes back to the local Source folder",
     sourceFolderModified: "The Source folder also has unimported edits; checking this will overwrite them",
+    sourceFolderDiffLabel: "Files to change:",
     sourceFolderMissing: "The Source folder is currently missing; checking this will recreate it with these edits",
     sourceFolderRootMissing: "The local Source directory is not on this machine and cannot be written back",
     sourceWriteBackDone: "Also written back to the local Source folder",

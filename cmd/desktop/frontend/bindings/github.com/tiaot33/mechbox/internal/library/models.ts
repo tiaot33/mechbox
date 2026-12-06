@@ -1295,6 +1295,11 @@ export interface LocalSourceTarget {
      * RootMissing 为 true 表示本地来源的根目录已不在这台机器上(例如被移动或跨机器同步),此时无法写回。
      */
     "root_missing"?: boolean;
+
+    /**
+     * Diff 在 Status 为 LocalSourceModified 且来源文件夹可读时给出写回将对来源文件夹造成的文件差异(从来源现状到本次修改)。
+     */
+    "diff"?: VersionDiff | null;
 }
 
 /**

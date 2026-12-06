@@ -153,6 +153,10 @@ func (s *LibraryService) RetryUpdateInstalls(ctx context.Context, id library.Upd
 	return settle(s.lib.RetryUpdateInstalls(ctx, id, installs))(ctx)
 }
 
+func (s *LibraryService) RetrySourceWriteBack(ctx context.Context, id library.UpdateRecordID, overwrite bool) (library.SourceWriteBackResult, error) {
+	return settle(s.lib.RetrySourceWriteBack(ctx, id, overwrite))(ctx)
+}
+
 func (s *LibraryService) ListUpdateHistory(ctx context.Context, filter library.UpdateHistoryFilter) ([]library.UpdateRecord, error) {
 	return settle(s.lib.ListUpdateHistory(ctx, filter))(ctx)
 }

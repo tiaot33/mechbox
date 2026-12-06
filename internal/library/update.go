@@ -270,6 +270,68 @@ func (l *Library) writeLocalFolder(ctx context.Context, operation, folder string
 	return Reinstalled, nil
 }
 
+// RetrySourceWriteBack 对某次更新里未能写回(failed)的本地来源文件夹单独重试一次,结果覆盖记在那次更新记录上;
+// 成功后将来回滚那次更新时也会一并核对并退回本地来源文件夹。overwrite 为 true 时允许覆盖来源文件夹的未入库修改或重建缺失文件夹。
+// 错误:记录不存在返回 NotFound;不是更新记录、该次更新没有失败的本地来源写回或已被回滚返回 InvalidArgument / FailedPrecondition;
+// 技能已被移除或之后又换过版本返回 NotFound / Conflict。
+func (l *Library) RetrySourceWriteBack(ctx context.Context, id UpdateRecordID, overwrite bool) (result SourceWriteBackResult, err error) {
+	ctx, unlock := l.exclusiveOperation(ctx)
+	defer unlock()
+	defer func() { err = typedError(err) }()
+	const operation = "retry source writeback"
+	record, err := l.store.GetRecord(ctx, int64(id))
+	if err != nil {
+		return SourceWriteBackResult{}, err
+	}
+	if record.Kind != recordUpdate {
+		return SourceWriteBackResult{}, argumentError(operation, "record", "only an update record can retry source writeback")
+	}
+	if record.RolledBackBy != 0 {
+		return SourceWriteBackResult{}, preconditionError(operation, "the update was already rolled back", ErrorDetails{})
+	}
+	if record.SourceWriteBackPath == "" || len(record.Skills) == 0 {
+		return SourceWriteBackResult{}, preconditionError(operation, "the update did not request local source writeback", ErrorDetails{})
+	}
+	if record.SourceWriteBackOutcome != string(ReinstallFailed) {
+		return SourceWriteBackResult{Folder: record.SourceWriteBackPath, Outcome: ReinstallOutcome(record.SourceWriteBackOutcome)}, nil
+	}
+	skill := record.Skills[0]
+	row, err := l.store.GetSkill(ctx, skill.SkillID)
+	if err != nil {
+		return SourceWriteBackResult{}, err
+	}
+	if row.VersionID != skill.To {
+		return SourceWriteBackResult{}, &Error{Code: Conflict, Message: operation + ": skill version changed since the update", Details: ErrorDetails{SkillID: SkillID(skill.SkillID)}}
+	}
+	fromFiles, err := l.store.VersionFiles(ctx, skill.From)
+	if err != nil {
+		return SourceWriteBackResult{}, err
+	}
+	toFiles, err := l.store.VersionFiles(ctx, skill.To)
+	if err != nil {
+		return SourceWriteBackResult{}, err
+	}
+	result = SourceWriteBackResult{Folder: record.SourceWriteBackPath}
+	outcome, writeErr := l.writeLocalFolder(ctx, operation, record.SourceWriteBackPath, fromFiles, toFiles, overwrite)
+	if writeErr != nil && ctx.Err() != nil && errors.Is(writeErr, ctx.Err()) {
+		return result, ctx.Err()
+	}
+	result.Outcome = outcome
+	if writeErr != nil {
+		result.Outcome, result.Error = ReinstallFailed, ErrorOf(writeErr)
+	}
+	errCode := ""
+	if result.Error != nil {
+		errCode = string(result.Error.Code)
+	}
+	if err := l.store.InTx(ctx, func(tx *store.Tx) error {
+		return tx.RecordSourceWriteBack(ctx, record.ID, result.Folder, string(result.Outcome), errCode)
+	}); err != nil {
+		return result, err
+	}
+	return result, nil
+}
+
 func (l *Library) applyScopeUpdate(ctx context.Context, operation string, state *planState, id SkillID, installs []ReinstallRequest) (UpdateResult, map[SkillID]int64, error) {
 	ctx, unlock := l.exclusiveOperation(ctx)
 	defer unlock()

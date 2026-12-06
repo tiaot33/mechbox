@@ -66,6 +66,8 @@ type LocalSourceTarget struct {
 	Status LocalSourceStatus `json:"status"`
 	// RootMissing 为 true 表示本地来源的根目录已不在这台机器上(例如被移动或跨机器同步),此时无法写回。
 	RootMissing bool `json:"root_missing,omitzero"`
+	// Diff 在 Status 为 LocalSourceModified 且来源文件夹可读时给出写回将对来源文件夹造成的文件差异(从来源现状到本次修改)。
+	Diff *VersionDiff `json:"diff,omitempty"`
 }
 
 // Commit 是来源里的一次提交,只供展示。
@@ -344,10 +346,12 @@ func (l *Library) inspectLocalSourceTarget(ctx context.Context, src store.Source
 		return &LocalSourceTarget{Folder: folder, Status: LocalSourceModified}, nil
 	}
 	disk := diskOf(state)
-	if disk.same(skillfile.Digests(currentFiles)) || disk.same(skillfile.Digests(nextFiles)) {
+	nextDigests := skillfile.Digests(nextFiles)
+	if disk.same(skillfile.Digests(currentFiles)) || disk.same(nextDigests) {
 		return &LocalSourceTarget{Folder: folder, Status: LocalSourceCurrent}, nil
 	}
-	return &LocalSourceTarget{Folder: folder, Status: LocalSourceModified}, nil
+	diff := diffDigests(disk.digests, nextDigests)
+	return &LocalSourceTarget{Folder: folder, Status: LocalSourceModified, Diff: &diff}, nil
 }
 
 type scopeEdit struct {

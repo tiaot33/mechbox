@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/tiaot33/mechbox/internal/library"
@@ -444,8 +445,8 @@ func TestUpdateFromScopeProtectsModifiedLocalSourceAndRollbackRespectsSubsequent
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plan.SourceFolder == nil || plan.SourceFolder.Status != library.LocalSourceModified {
-		t.Fatalf("plan.SourceFolder = %#v, want modified", plan.SourceFolder)
+	if plan.SourceFolder == nil || plan.SourceFolder.Status != library.LocalSourceModified || plan.SourceFolder.Diff == nil || !slices.Contains(plan.SourceFolder.Diff.Changed, "SKILL.md") {
+		t.Fatalf("plan.SourceFolder = %#v, want modified with diff on SKILL.md", plan.SourceFolder)
 	}
 
 	// 不带 OverwriteSource 时拒绝覆盖本地来源目录(库仍成功更新,SourceWriteBack 报 failed)。
@@ -463,6 +464,15 @@ func TestUpdateFromScopeProtectsModifiedLocalSourceAndRollbackRespectsSubsequent
 	}
 	if got, err := os.ReadFile(filepath.Join(sourceFolder, "SKILL.md")); err != nil || string(got) != skillDocument("local-guard", "edited in source") {
 		t.Fatalf("source SKILL.md was overwritten without consent: %q, %v", got, err)
+	}
+
+	// 可经 RetrySourceWriteBack(record, overwrite=true) 对刚才写回失败的本地来源单独重试,成功后将来回滚照常退回它。
+	retried, err := lib.RetrySourceWriteBack(ctx, resNoOverwrite.Record, true)
+	if err != nil || retried.Outcome != library.Reinstalled {
+		t.Fatalf("RetrySourceWriteBack() = %#v, %v; want reinstalled", retried, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(sourceFolder, "SKILL.md")); err != nil || string(got) != skillDocument("local-guard", "edited in agent") {
+		t.Fatalf("source SKILL.md after retry = %q, %v; want edited in agent", got, err)
 	}
 
 	// 再次在 Agent 目录修改并带 OverwriteSource: true 写回。

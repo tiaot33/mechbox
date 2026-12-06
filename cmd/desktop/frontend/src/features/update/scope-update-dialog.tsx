@@ -171,6 +171,16 @@ function ScopeUpdateDialog({ skill, scope, onClose }: { skill: Skill; scope: Sco
                 )}
               </label>
               <span className="font-mono text-caption text-muted-foreground break-all">{shortPath(s, plan.source_folder.folder)}</span>
+              {plan.source_folder.status === LocalSourceStatus.LocalSourceModified && plan.source_folder.diff && (
+                <div className="scope-update-source-diff mt-1 flex flex-wrap items-center gap-1.5 text-caption text-muted-foreground">
+                  <span>{t.sourceFolderDiffLabel}</span>
+                  {changedFiles(plan.source_folder.diff).map((f) => (
+                    <span key={f.path} className="rounded bg-muted px-1.5 py-0.5 font-mono">
+                      {f.kind === "added" ? "+" : f.kind === "deleted" ? "-" : "~"} {f.path}
+                    </span>
+                  ))}
+                </div>
+              )}
             </ListRow>
           </ListBox>
         </>

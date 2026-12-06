@@ -1624,6 +1624,7 @@ export const zh = {
     sourceFolderHeading: "本地来源文件夹",
     sourceFolderWriteBack: "同时写回本地来源文件夹",
     sourceFolderModified: "来源文件夹里也有未读入库的修改，勾上会覆盖那里的修改",
+    sourceFolderDiffLabel: "将变动的文件：",
     sourceFolderMissing: "来源文件夹现在不在了，勾上会按这份修改重新写出",
     sourceFolderRootMissing: "本地来源目录不在这台机器上，无法写回",
     sourceWriteBackDone: "已同步写回本地来源文件夹",

@@ -1,11 +1,13 @@
 // 更新完成后的汇报：都换上了用 toast,一次更新时带"回滚";有地方没换上时列出原因，可以单独重试。
 import { useEffect, useRef, useState } from "react";
 import type { CancellablePromise } from "@wailsio/runtime";
-import { ReinstallOutcome, type ReinstallResult } from "@bindings/internal/library";
+import { LibraryService } from "@bindings/cmd/desktop";
+import { ReinstallOutcome, type ReinstallResult, type SourceWriteBackResult } from "@bindings/internal/library";
 import { placeKey } from "@/lib/installs";
 import { describeError } from "@/lib/errors";
 import { messages, useT } from "@/lib/i18n";
 import { useSnapshot } from "@/lib/library";
+import { shortPath } from "@/lib/paths";
 import { eachPlace, placeCount, scopeLabel } from "@/lib/places";
 import { skillName } from "@/lib/scope";
 import { Modal, ui } from "@/lib/ui";
@@ -29,11 +31,12 @@ function summarize(o: UpdateOutcome): string {
   return `${base} · ${fs.sourceWriteBackDone}`;
 }
 
-// reportUpdates 汇报一次或几次更新：都换上了用 toast,一次更新时带"回滚";有地方没换上时列出原因，可以单独重试。
+// reportUpdates 汇报一次或几次更新：都换上了用 toast,一次更新时带"回滚";有地方(含本地来源写回)没换上时列出原因，可以单独重试。
 export async function reportUpdates(outcomes: UpdateOutcome[]) {
   if (!outcomes.length) return;
   const t = messages().update;
-  if (outcomes.every((o) => !o.failed.length)) {
+  const hasSourceFail = (o: UpdateOutcome) => o.sourceWriteBack?.outcome === ReinstallOutcome.ReinstallFailed;
+  if (outcomes.every((o) => !o.failed.length && !hasSourceFail(o))) {
     if (outcomes.length === 1) {
       const o = rollbackOffer(outcomes);
       ui.toast(summarize(outcomes[0]), "ok", o ? { label: t.rollback, onClick: () => void rollbackUpdate(o.record, o.history) } : undefined);
@@ -45,12 +48,16 @@ export async function reportUpdates(outcomes: UpdateOutcome[]) {
   await ui.open((close) => <FailedPlaces outcomes={outcomes} close={() => close()} />);
 }
 
-// FailedPlaces 列出没换上的地方和原因;"重试"把它们单独再换一次，结果算进那次更新(回滚时一起装回去)。
+// FailedPlaces 列出没换上的地方和原因;"重试"把它们(含失败的本地来源写回)单独再换一次，结果算进那次更新(回滚时一起装回去)。
 // 重试中途关掉弹窗时取消正在换的这一次，后面的集合不再继续。
 function FailedPlaces({ outcomes, close }: { outcomes: UpdateOutcome[]; close: () => void }) {
   const s = useSnapshot();
-  const t = useT().update;
+  const tt = useT();
+  const t = tt.update;
   const [failed, setFailed] = useState(() => outcomes.map((o) => o.failed));
+  const [sourceFailed, setSourceFailed] = useState<(SourceWriteBackResult | undefined)[]>(() =>
+    outcomes.map((o) => (o.sourceWriteBack?.outcome === ReinstallOutcome.ReinstallFailed ? o.sourceWriteBack : undefined)),
+  );
   const [working, setWorking] = useState(false);
   const alive = useRef(true);
   const call = useRef<CancellablePromise<ReinstallResult[] | null> | null>(null);
@@ -61,13 +68,15 @@ function FailedPlaces({ outcomes, close }: { outcomes: UpdateOutcome[]; close: (
       void call.current?.cancel();
     };
   }, []);
-  const left = placeCount(s, failed.flat());
+  const sourceFailedCount = sourceFailed.filter(Boolean).length;
+  const left = placeCount(s, failed.flat()) + sourceFailedCount;
   const retry = async () => {
     const again = outcomes.flatMap((o, i) => retryRequests(o, failed[i]));
-    if (!(await confirmLinkedRequests(again, t.retryTitle, t.retry))) return;
+    if (again.length && !(await confirmLinkedRequests(again, t.retryTitle, t.retry))) return;
     if (!alive.current) return;
     setWorking(true);
     const next: ReinstallResult[][] = [];
+    const nextSource: (SourceWriteBackResult | undefined)[] = [...sourceFailed];
     for (const [i, o] of outcomes.entries()) {
       const left: ReinstallResult[] = [];
       for (const batch of retryBatches(o, failed[i])) {
@@ -77,10 +86,19 @@ function FailedPlaces({ outcomes, close }: { outcomes: UpdateOutcome[]; close: (
         left.push(...stillFailed(failed[i], batch.requests, results));
       }
       next.push(left);
+      if (sourceFailed[i] && o.record) {
+        const res = await ui.run(() => LibraryService.RetrySourceWriteBack(o.record, true), {
+          label: t.retryLabel,
+          failed: (r) => r.outcome === ReinstallOutcome.ReinstallFailed,
+        });
+        if (!alive.current) return;
+        nextSource[i] = res && res.outcome === ReinstallOutcome.ReinstallFailed ? res : res ? undefined : sourceFailed[i];
+      }
     }
     setWorking(false);
     setFailed(next);
-    if (!next.flat().length) {
+    setSourceFailed(nextSource);
+    if (!next.flat().length && !nextSource.some(Boolean)) {
       ui.toast(t.allPlaced);
       close();
     }
@@ -117,6 +135,20 @@ function FailedPlaces({ outcomes, close }: { outcomes: UpdateOutcome[]; close: (
         {t.failedNotice}
       </Notice>
       <ListBox>
+        {sourceFailed.map(
+          (wb, i) =>
+            wb && (
+              <ListRow key={`source-wb-${i}`}>
+                <div className="min-w-0 grow">
+                  <div>
+                    {tt.fromScope.sourceFolderHeading} · <span className="font-mono">{shortPath(s, wb.folder)}</span>
+                  </div>
+                  {wb.error && <div className="text-body whitespace-pre-line text-muted-foreground">{describeError(wb.error)}</div>}
+                </div>
+                <Badge tone="critical">{t.notPlaced}</Badge>
+              </ListRow>
+            ),
+        )}
         {eachPlace(s, failed.flat()).map((r) => (
           <ListRow key={placeKey(r)}>
             <div className="min-w-0 grow">

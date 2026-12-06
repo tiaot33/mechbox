@@ -341,6 +341,10 @@ export function ResetAgents(opts: library$0.ResetAgentsOptions): $CancellablePro
     return $Call.ByID(1537500011, opts);
 }
 
+export function RetrySourceWriteBack(id: library$0.UpdateRecordID, overwrite: boolean): $CancellablePromise<library$0.SourceWriteBackResult> {
+    return $Call.ByID(2576511011, id, overwrite);
+}
+
 export function RetryUpdateInstalls(id: library$0.UpdateRecordID, installs: library$0.ReinstallRequest[] | null): $CancellablePromise<library$0.ReinstallResult[] | null> {
     return $Call.ByID(1004827641, id, installs);
 }
