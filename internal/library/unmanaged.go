@@ -489,10 +489,10 @@ type SameNameSkill struct {
 	Second SameNameFolder `json:"second"`
 }
 
-// ListSameNameSkills 列出同名的技能文件夹,不论是不是库装的:库装的([Library.ListSkillScopes])和未纳管的([Library.ListUnmanagedSkills])
+// ListSameNameSkills 列出同名的不同技能文件夹,不论是不是库装的:库装的([Library.ListSkillScopes])和未纳管的([Library.ListUnmanagedSkills])
 // 一起比,也就是 Agent 实际能看到的技能。有两种(见 SameNamePairKind):每个已添加的 Agent 的全局和各已登记项目里同名的;
-// 同一个作用域两个技能目录里同名、又不是同一个技能的(两处是同一个技能的安装记录,或一处是这个技能的安装、另一处和它的当前版本内容一致,
-// 都不算;经符号链接指到同一个文件夹的只算一处)。和另一个技能目录里装着的技能的当前版本内容一致的那一份,和 ListUnmanagedSkills 一样不算。
+// 同一个作用域两个技能目录里同名的。无论哪一种,两处认作同一个技能的(同一技能的安装记录,或未纳管文件夹的内容与库里这个技能某一版完全一致;
+// 经符号链接指到同一个文件夹的只算一处)都不算同名冲突。和另一个技能目录里装着的技能的当前版本内容一致的那一份,和 ListUnmanagedSkills 一样不算。
 // 同名按 SKILL.md 的 frontmatter 里的 name 判断(Agent 按它认技能),frontmatter 读不出或没有合法的 name 时用文件夹名;
 // 技能文件夹的认法与 ListUnmanagedSkills 相同,安装记录在、文件夹不在了的不算。
 // 每一对同名的文件夹各一条:全局里的一个技能和几个项目里的同名时每个项目各一条,同一处有几个文件夹同名时两两各一条。
@@ -515,24 +515,54 @@ func (l *Library) ListSameNameSkills(ctx context.Context) (skills []SameNameSkil
 		scope Scope
 		name  string
 	}
-	byScope := map[named][]scopeFolder{}
+	byScope := map[named][]int{}
 	var order []named
-	for _, found := range folders {
+	for i, found := range folders {
 		key := named{found.target.scope(), skillName(found.Folder)}
 		if byScope[key] == nil {
 			order = append(order, key)
 		}
-		byScope[key] = append(byScope[key], found)
+		byScope[key] = append(byScope[key], i)
 	}
-	sameNameFolder := func(found scopeFolder) SameNameFolder {
-		return SameNameFolder{Scope: found.target.scope(), Directory: l.displayDirectory(found.target), Folder: found.Path, SkillID: found.skillID}
-	}
-	skills = []SameNameSkill{}
+	candidates := map[int]bool{}
 	for _, key := range order {
 		group := byScope[key]
 		for i, first := range group {
 			for _, second := range group[i+1:] {
-				if first.target.relative == second.target.relative || first.skillID != 0 && first.skillID == second.skillID {
+				if folders[first].target.relative != folders[second].target.relative {
+					candidates[first], candidates[second] = true, true
+				}
+			}
+		}
+		if key.scope.Kind != ScopeProject {
+			continue
+		}
+		if globals := byScope[named{GlobalScope(key.scope.Agent), key.name}]; len(globals) > 0 {
+			for _, index := range globals {
+				candidates[index] = true
+			}
+			for _, index := range group {
+				candidates[index] = true
+			}
+		}
+	}
+	if err := l.identifyScopeFolders(ctx, folders, candidates); err != nil {
+		return nil, err
+	}
+	sameNameFolder := func(found scopeFolder) SameNameFolder {
+		return SameNameFolder{Scope: found.target.scope(), Directory: l.displayDirectory(found.target), Folder: found.Path, SkillID: found.skillID}
+	}
+	sameIdentity := func(first, second scopeFolder) bool {
+		return first.identity() != 0 && first.identity() == second.identity()
+	}
+	skills = []SameNameSkill{}
+	for _, key := range order {
+		group := byScope[key]
+		for i, firstIndex := range group {
+			first := folders[firstIndex]
+			for _, secondIndex := range group[i+1:] {
+				second := folders[secondIndex]
+				if first.target.relative == second.target.relative || sameIdentity(first, second) {
 					continue
 				}
 				skills = append(skills, SameNameSkill{Kind: SameNameTwoDirectories, Name: key.name, First: sameNameFolder(first), Second: sameNameFolder(second)})
@@ -541,8 +571,13 @@ func (l *Library) ListSameNameSkills(ctx context.Context) (skills []SameNameSkil
 		if key.scope.Kind != ScopeProject {
 			continue
 		}
-		for _, global := range byScope[named{GlobalScope(key.scope.Agent), key.name}] {
-			for _, project := range group {
+		for _, globalIndex := range byScope[named{GlobalScope(key.scope.Agent), key.name}] {
+			global := folders[globalIndex]
+			for _, projectIndex := range group {
+				project := folders[projectIndex]
+				if sameIdentity(global, project) {
+					continue
+				}
 				skills = append(skills, SameNameSkill{Kind: SameNameGlobalAndProject, Name: key.name, First: sameNameFolder(global), Second: sameNameFolder(project)})
 			}
 		}
@@ -554,6 +589,55 @@ func (l *Library) ListSameNameSkills(ctx context.Context) (skills []SameNameSkil
 		)
 	})
 	return skills, nil
+}
+
+func (l *Library) identifyScopeFolders(ctx context.Context, folders []scopeFolder, candidates map[int]bool) error {
+	var unmatched []int
+	for index := range candidates {
+		if folders[index].skillID == 0 && validFolderName(folders[index].Name) {
+			unmatched = append(unmatched, index)
+		}
+	}
+	if len(unmatched) == 0 {
+		return nil
+	}
+	manifests, err := l.store.ManifestFingerprints(ctx)
+	if err != nil {
+		return err
+	}
+	var paths []string
+	var grouped [][]int
+	byCanonical := map[string]int{}
+	for _, index := range unmatched {
+		found := folders[index]
+		if found.SkillMD != nil && !manifests[skillfile.Fingerprint(found.SkillMD)] {
+			continue
+		}
+		at, ok := byCanonical[found.canonical]
+		if !ok {
+			at = len(paths)
+			byCanonical[found.canonical] = at
+			paths = append(paths, found.Path)
+			grouped = append(grouped, nil)
+		}
+		grouped[at] = append(grouped[at], index)
+	}
+	if len(paths) == 0 {
+		return nil
+	}
+	return agentdir.ReadFolders(ctx, paths, maxFetchFiles, maxFetchSize, func(index int, state agentdir.FolderState) error {
+		if !state.Exists || state.Err != nil {
+			return nil
+		}
+		matched, _, err := matchingSkill(ctx, l.store, diskOf(state))
+		if err != nil || matched == 0 {
+			return err
+		}
+		for _, folderIndex := range grouped[index] {
+			folders[folderIndex].matchedSkillID = SkillID(matched)
+		}
+		return nil
+	})
 }
 
 func (l *Library) currentCopies(ctx context.Context, folders []scopeFolder) ([]bool, error) {
@@ -629,10 +713,15 @@ func skillName(folder agentdir.Folder) string {
 
 type scopeFolder struct {
 	agentdir.Folder
-	target    resolvedScope
-	canonical string
-	skillID   SkillID
-	twins     []string
+	target         resolvedScope
+	canonical      string
+	skillID        SkillID
+	matchedSkillID SkillID
+	twins          []string
+}
+
+func (f scopeFolder) identity() SkillID {
+	return cmp.Or(f.skillID, f.matchedSkillID)
 }
 
 func (l *Library) scopeFolders(ctx context.Context, only map[Scope]bool) ([]scopeFolder, error) {

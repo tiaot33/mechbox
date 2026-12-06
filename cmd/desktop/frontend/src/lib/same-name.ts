@@ -27,6 +27,7 @@ function pairsOf(s: Snapshot, kind: PairKind): SameNameSkill[] {
     s.skillScopes.some((p) => p.scope.agent === scope.agent && placeOf(p.scope) === placeOf(scope) && !p.shared_only);
   return s.sameName.filter((p) => {
     if (p.kind !== kind) return false;
+    if (p.first.skill_id && p.first.skill_id === p.second.skill_id) return false;
     const agent = s.agents.find((a) => a.code === p.second.scope.agent);
     return !agent || agentShown(s.agentsShown, agent) || owns(p.first.scope) || owns(p.second.scope);
   });

@@ -63,12 +63,22 @@ func TestListSameNameSkillsMarksGlobalAndProjectFoldersWhetherOrNotTheLibraryIns
 		t.Fatal(err)
 	}
 	ownDocx := writeUnmanagedSkill(t, scopeDirectory(t, lib, claudeProject), "docx", "my docx")
-	// 两处都是库装的同一个技能,也标出来。
+	// 两处都是库装的同一个技能(无论有没有来源),认作同一个技能,不算同名冲突。
 	xlsx := fetchNamedSkill(t, lib, "xlsx")
 	for _, scope := range []library.Scope{claudeGlobal, claudeProject} {
 		if err := lib.Install(ctx, xlsx.ID, scope, library.InstallOptions{}); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// 无来源的本地技能装到全局和项目里,也不算同名冲突。
+	localDir := writeUnmanagedSkill(t, scopeDirectory(t, lib, claudeGlobal), "own-local", "my local")
+	_ = localDir
+	fetchedLocal, err := lib.FetchUnmanaged(ctx, library.FetchUnmanagedRequest{Scope: claudeGlobal, Name: "own-local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lib.Install(ctx, fetchedLocal.Skill.ID, claudeProject, library.InstallOptions{}); err != nil {
+		t.Fatal(err)
 	}
 	// Codex 的全局和两个项目里都有 cli-tool,每个项目各一条;只在一处的不算同名。
 	cli := writeUnmanagedSkill(t, scopeDirectory(t, lib, codexGlobal), "cli-tool", "from npx skills")
@@ -86,7 +96,6 @@ func TestListSameNameSkillsMarksGlobalAndProjectFoldersWhetherOrNotTheLibraryIns
 	requireSameNameSkills(t, lib, []library.SameNameSkill{
 		globalAndProject(library.AgentClaudeCode, project.ID, "docx", library.SameNameFolder{Folder: folder(claudeGlobal, "docx"), SkillID: docx.ID}, library.SameNameFolder{Folder: ownDocx}),
 		globalAndProject(library.AgentClaudeCode, project.ID, "pdf", library.SameNameFolder{Folder: copied}, library.SameNameFolder{Folder: folder(claudeProject, "pdf"), SkillID: pdf.ID}),
-		globalAndProject(library.AgentClaudeCode, project.ID, "xlsx", library.SameNameFolder{Folder: folder(claudeGlobal, "xlsx"), SkillID: xlsx.ID}, library.SameNameFolder{Folder: folder(claudeProject, "xlsx"), SkillID: xlsx.ID}),
 		globalAndProject(library.AgentCodex, project.ID, "cli-tool", library.SameNameFolder{Folder: cli}, library.SameNameFolder{Folder: cliHere}),
 		globalAndProject(library.AgentCodex, other.ID, "cli-tool", library.SameNameFolder{Folder: cli}, library.SameNameFolder{Folder: cliThere}),
 	})
@@ -95,7 +104,7 @@ func TestListSameNameSkillsMarksGlobalAndProjectFoldersWhetherOrNotTheLibraryIns
 	}
 
 	// 安装记录还在、文件夹不在了的,Agent 看不到,不算同名。
-	if err := os.RemoveAll(folder(claudeProject, "xlsx")); err != nil {
+	if err := os.RemoveAll(folder(claudeProject, "pdf")); err != nil {
 		t.Fatal(err)
 	}
 	// 项目不在这台机器上时那里没有结果。
@@ -110,7 +119,7 @@ func TestListSameNameSkillsMarksGlobalAndProjectFoldersWhetherOrNotTheLibraryIns
 	for _, skill := range got {
 		names = append(names, string(skill.Second.Scope.Agent)+"/"+skill.Name)
 	}
-	if want := []string{"claude-code/docx", "claude-code/pdf", "codex/cli-tool"}; !reflect.DeepEqual(names, want) {
+	if want := []string{"claude-code/docx", "codex/cli-tool"}; !reflect.DeepEqual(names, want) {
 		t.Fatalf("ListSameNameSkills() names = %v, want %v", names, want)
 	}
 }
@@ -185,4 +194,92 @@ func TestListSameNameSkillsMatchesTheNameInSkillMD(t *testing.T) {
 		globalAndProject(library.AgentCodex, project.ID, "pdf", library.SameNameFolder{Folder: pdf}, library.SameNameFolder{Folder: pdfTools}),
 		globalAndProject(library.AgentCodex, project.ID, "pdf", library.SameNameFolder{Folder: pdfCopy}, library.SameNameFolder{Folder: pdfTools}),
 	})
+}
+
+func TestListSameNameSkillsTreatsIdenticalUnmanagedCopyAsSameSkill(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	setTestHome(t, t.TempDir())
+	lib := openTestLibrary(t)
+	projectDir := t.TempDir()
+	project, err := lib.RegisterProject(ctx, projectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claudeGlobal := library.GlobalScope(library.AgentClaudeCode)
+	claudeProject := library.ProjectScope(library.AgentClaudeCode, project.ID)
+
+	// 无来源的本地技能装在全局;项目里有一份内容一模一样的未纳管副本,也认作同一个技能,不算同名冲突。
+	writeUnmanagedSkill(t, scopeDirectory(t, lib, claudeGlobal), "my-skill", "same body")
+	fetched, err := lib.FetchUnmanaged(ctx, library.FetchUnmanagedRequest{Scope: claudeGlobal, Name: "my-skill"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyDir := writeUnmanagedSkill(t, scopeDirectory(t, lib, claudeProject), "my-skill", "same body")
+	requireSameNameSkills(t, lib, nil)
+
+	// 一旦项目里的那份内容改了,不再是同一份内容,按不同同名技能标出。
+	writeFile(t, filepath.Join(copyDir, "SKILL.md"), []byte("---\nname: my-skill\ndescription: edited copy\n---\n"), 0o644)
+	requireSameNameSkills(t, lib, []library.SameNameSkill{
+		globalAndProject(
+			library.AgentClaudeCode,
+			project.ID,
+			"my-skill",
+			library.SameNameFolder{Folder: filepath.Join(scopeDirectory(t, lib, claudeGlobal), "my-skill"), SkillID: fetched.Skill.ID},
+			library.SameNameFolder{Folder: copyDir},
+		),
+	})
+}
+
+func TestFetchRecognizesIdenticalSourcelessSkillInsteadOfCreatingDuplicate(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	setTestHome(t, t.TempDir())
+	lib := openTestLibrary(t)
+	claudeGlobal := library.GlobalScope(library.AgentClaudeCode)
+
+	// 先从 Agent 全局目录入库一个没有来源的本地技能。
+	writeUnmanagedSkill(t, scopeDirectory(t, lib, claudeGlobal), "helper", "shared content")
+	initial, err := lib.FetchUnmanaged(ctx, library.FetchUnmanagedRequest{Scope: claudeGlobal, Name: "helper"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if initial.Skill.CollectionID != 0 {
+		t.Fatalf("CollectionID = %d, want 0 (sourceless)", initial.Skill.CollectionID)
+	}
+
+	// 再从另一个本地文件夹来源引入内容完全一致的同名技能:应认作同一个技能并接上来源,不新建第二个同名技能。
+	sourceRoot := t.TempDir()
+	writeUnmanagedSkill(t, sourceRoot, "helper", "shared content")
+	preview, err := lib.PreviewFetch(ctx, library.PreviewFetchRequest{Input: sourceRoot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fetched, err := lib.Fetch(ctx, preview.ID, []string{"helper"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fetched) != 1 {
+		t.Fatalf("len(fetched) = %d, want 1", len(fetched))
+	}
+	if fetched[0].ID != initial.Skill.ID {
+		t.Fatalf("fetched ID = %d, want existing sourceless skill ID %d", fetched[0].ID, initial.Skill.ID)
+	}
+	if fetched[0].Source.Type != library.SourceLocal || fetched[0].CollectionID == 0 {
+		t.Fatalf("fetched Source = %+v (collection %d), want local source attached", fetched[0].Source, fetched[0].CollectionID)
+	}
+	skills, err := lib.ListSkills(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(skills) != 1 {
+		t.Fatalf("ListSkills() = %d skills, want 1 (no duplicate)", len(skills))
+	}
+	scopes, err := lib.ListSkillScopes(ctx, library.SkillScopeFilter{SkillID: initial.Skill.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(scopes) != 1 || scopes[0].Scope != claudeGlobal {
+		t.Fatalf("ListSkillScopes() = %+v, want preserved global install", scopes)
+	}
 }

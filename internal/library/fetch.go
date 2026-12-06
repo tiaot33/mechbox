@@ -359,7 +359,9 @@ func previewDiagnostics(diagnostics []discovery.Diagnostic) []PreviewDiagnostic 
 	return result
 }
 
-// Fetch 从一次入库预览中选取候选原子提交入库,返回入库的技能。入库同时按整个来源(不限入库预览的子目录,
+// Fetch 从一次入库预览中选取候选原子提交入库,返回入库的技能。若候选与库里某个同名无来源技能的内容完全一致
+// (文件路径与内容相同,不比可执行位),直接给该技能接上这个来源而不新建重复技能,保留其安装记录、版本历史与分组。
+// 入库同时按整个来源(不限入库预览的子目录,
 // 也不限从 skills.sh 搜到的那一个)记下来源里当时有哪些技能,都算用户见过:以后只有来源里新出现的才算新技能。
 // 子目录入库时为此要多读一次整个来源,读不成时入库失败、可重试。
 // names 为空返回 InvalidArgument;"全部入库"由调用方把 Fetched 为零的候选名收集起来传入。
@@ -588,6 +590,43 @@ func (l *Library) fetchAll(ctx context.Context, record store.Source, revision st
 		for _, skill := range skills {
 			if skill.Name == "" {
 				return fmt.Errorf("fetch skill: name is required")
+			}
+			disk := diskFiles{files: skill.Files, digests: skillfile.Digests(skill.Files)}
+			matchedID, matchedVersionID, err := matchingSkill(ctx, tx, disk)
+			if err != nil {
+				return err
+			}
+			if matchedID != 0 {
+				existing, err := tx.GetSkill(ctx, matchedID)
+				if err != nil {
+					return err
+				}
+				if existing.Source.ID == 0 && existing.Name == skill.Name {
+					if err := tx.AttachSource(ctx, matchedID, sourceID); err != nil {
+						return err
+					}
+					if matchedVersionID == existing.VersionID {
+						if err := tx.MarkSourceVersion(ctx, matchedID, string(skill.State), revision); err != nil {
+							return err
+						}
+					} else if current, err := tx.GetCurrent(ctx, matchedID); err != nil {
+						return err
+					} else if current.Base == 0 {
+						if err := tx.MarkMaybeEdited(ctx, matchedID); err != nil {
+							return err
+						}
+					}
+					updated, err := tx.GetSkill(ctx, matchedID)
+					if err != nil {
+						return err
+					}
+					attached, err := l.skillOf(updated)
+					if err != nil {
+						return err
+					}
+					fetched = append(fetched, attached)
+					continue
+				}
 			}
 			description := skill.Description
 			if description == "" {

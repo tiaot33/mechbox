@@ -90,7 +90,7 @@ describe("同一个作用域两个目录里同名", () => {
 
 describe("合成一处的几个 Agent 规则不同", () => {
   // Cline、Codex 目录都只读 .agents/skills,合成一处，代表是代码排序靠前、没有已知规则的 Cline。
-  const both = (agent: string) => globalAndProject(agent, 1, "x", { folder: "/home/.agents/skills/x", skill_id: 4 }, { folder: "/home/web/.agents/skills/x", skill_id: 4 });
+  const both = (agent: string) => globalAndProject(agent, 1, "x", { folder: "/home/.agents/skills/x", skill_id: 4 }, { folder: "/home/web/.agents/skills/x", skill_id: 5 });
   const s = snapshot({
     agents: [
       { ...agent("cline", ".agents/skills"), name: "Cline", global_directories: ["/home/.agents/skills"], same_name: SameNameRule.SameNameUnknown },
@@ -109,8 +109,8 @@ describe("合成一处的几个 Agent 规则不同", () => {
 });
 
 describe("skillSameNameNote", () => {
-  it("库里的技能在全局和项目里各装一份时，这一对只说一次：哪两处、后果", () => {
-    const pair = globalAndProject("codex", 1, "docs", { folder: "/home/.codex/skills/docs", skill_id: 4 }, { folder: "/home/web/.agents/skills/docs", skill_id: 4 });
+  it("库里两个不同的同名技能分别装在全局和项目里时，这一对只说一次：哪两处、后果", () => {
+    const pair = globalAndProject("codex", 1, "docs", { folder: "/home/.codex/skills/docs", skill_id: 4 }, { folder: "/home/web/.agents/skills/docs", skill_id: 5 });
     const s = snapshot({
       agents: [{ ...agent("codex", ".agents/skills"), name: "Codex", same_name: SameNameRule.SameNameBothShown }],
       projects: [{ id: 1, name: "web-app", path: "/home/web" }] as Snapshot["projects"],
@@ -119,7 +119,18 @@ describe("skillSameNameNote", () => {
     const note = skillSameNameNote(s, 4);
     expect(note?.text).toBe("Codex 的全局（库装的）和项目「web-app」（库装的）里都有 docs：Codex 在「web-app」里两份都会出现");
     expect(note?.title).toBe(note?.text);
-    expect(skillSameNameNote(s, 5)).toBeUndefined();
+    expect(skillSameNameNote(s, 6)).toBeUndefined();
+  });
+
+  it("同一个技能同时装在全局和项目时，不按同名冲突提示", () => {
+    const same = globalAndProject("codex", 1, "docs", { folder: "/home/.codex/skills/docs", skill_id: 4 }, { folder: "/home/web/.agents/skills/docs", skill_id: 4 });
+    const s = snapshot({
+      agents: [{ ...agent("codex", ".agents/skills"), name: "Codex", same_name: SameNameRule.SameNameBothShown }],
+      projects: [{ id: 1, name: "web-app", path: "/home/web" }] as Snapshot["projects"],
+      sameName: [same],
+    } as Partial<Snapshot>);
+    expect(skillSameNameNote(s, 4)).toBeUndefined();
+    expect(sameNameNote(s, "codex@1", "/home/web/.agents/skills/docs")).toBeUndefined();
   });
 });
 
