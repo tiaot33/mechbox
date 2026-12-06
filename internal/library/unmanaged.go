@@ -491,7 +491,7 @@ type SameNameSkill struct {
 
 // ListSameNameSkills 列出同名的不同技能文件夹,不论是不是库装的:库装的([Library.ListSkillScopes])和未纳管的([Library.ListUnmanagedSkills])
 // 一起比,也就是 Agent 实际能看到的技能。有两种(见 SameNamePairKind):每个已添加的 Agent 的全局和各已登记项目里同名的;
-// 同一个作用域两个技能目录里同名的。无论哪一种,两处认作同一个技能的(同一技能的安装记录,或未纳管文件夹的内容与库里这个技能某一版完全一致;
+// 同一个作用域两个技能目录里同名的。无论哪一种,两处认作同一个技能的(同一技能的安装记录,或未纳管文件夹的内容与库里这个技能当前版本完全一致;
 // 经符号链接指到同一个文件夹的只算一处)都不算同名冲突。和另一个技能目录里装着的技能的当前版本内容一致的那一份,和 ListUnmanagedSkills 一样不算。
 // 同名按 SKILL.md 的 frontmatter 里的 name 判断(Agent 按它认技能),frontmatter 读不出或没有合法的 name 时用文件夹名;
 // 技能文件夹的认法与 ListUnmanagedSkills 相同,安装记录在、文件夹不在了的不算。
@@ -629,8 +629,12 @@ func (l *Library) identifyScopeFolders(ctx context.Context, folders []scopeFolde
 		if !state.Exists || state.Err != nil {
 			return nil
 		}
-		matched, _, err := matchingSkill(ctx, l.store, diskOf(state))
+		matched, versionID, err := matchingSkill(ctx, l.store, diskOf(state))
 		if err != nil || matched == 0 {
+			return err
+		}
+		_, head, err := l.store.SkillHead(ctx, matched)
+		if err != nil || versionID != head {
 			return err
 		}
 		for _, folderIndex := range grouped[index] {
