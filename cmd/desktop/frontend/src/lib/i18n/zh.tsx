@@ -407,6 +407,7 @@ export const zh = {
     adoptIntoNew: (name: string) => `作为独立新技能「${name}」入库`,
     adoptIntoExisting: (name: string, note: string) => `归入库里已有的「${name}」（${note}）`,
     adoptIntoHint: "磁盘上什么都不改，记为装在这里；内容不同时巡检会显示为被手动改过，之后可按需用这里的修改更新或重新安装。",
+    adoptedInto: (name: string) => `已归入库里的「${name}」，文件夹原样没动`,
     matchedVersion: (name: string, match: string) =>
       name === match ? `「${name}」和库里的一样，已记为装在这里` : `「${name}」和库里的「${match}」一样，已记为装在这里`,
     fetchedTracking: (name: string, source: string) => `已入库「${name}」，跟着 ${source} 检查更新`,
@@ -876,6 +877,9 @@ export const zh = {
     fetchAllTitle: "把这里不在技能库里的技能一次入库：确认时可以逐个勾选，也可以按来源整批勾选，文件夹原样不动",
     fetchAll: "全部入库…",
     retrySources: "重搜来源",
+    retrySourcesFound: (n: number) => `在 skills.sh 上找到 ${n} 个可能的来源`,
+    retrySourcesNone: "没有在 skills.sh 上找到新的来源",
+    retrySourcesFailed: "重新搜索来源失败，请稍后再试",
     groups: "组",
     groupChipTitle: (name: string, on: boolean) => `「${name}」${on ? "已组安装，点击卸载（只撤回本组的组安装）" : "未组安装，点击组安装"}`,
     groupDrag: (name: string, n: number) => `组安装「${name}」· ${n} 个技能，之后加进组的也会装`,
@@ -1628,7 +1632,7 @@ export const zh = {
     sourceFolderMissing: "来源文件夹现在不在了，勾上会按这份修改重新写出",
     sourceFolderRootMissing: "本地来源目录不在这台机器上，无法写回",
     sourceWriteBackDone: "已同步写回本地来源文件夹",
-    sourceWriteBackFailed: (reason: string) => `本地来源文件夹未能写回：${reason}`,
+    sourceWriteBackFailed: "本地来源文件夹未能写回",
   },
 
   credentials: {

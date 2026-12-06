@@ -443,6 +443,7 @@ export const en = {
     adoptIntoNew: (name: string) => `Fetch as a separate new “${name}” skill`,
     adoptIntoExisting: (name: string, note: string) => `Adopt into existing “${name}” (${note})`,
     adoptIntoHint: "Nothing on disk changes—it is recorded as installed here. If the files differ, inspection marks it as edited so you can update from here or reinstall.",
+    adoptedInto: (name: string) => `Adopted into “${name}” in the Library; the folder is left as it was`,
     matchedVersion: (name: string, match: string) =>
       name === match ? `“${name}” matches the Library; recorded as installed here` : `“${name}” matches “${match}” in the Library; recorded as installed here`,
     fetchedTracking: (name: string, source: string) => `Fetched “${name}”; it follows ${source} for update checks`,
@@ -919,6 +920,9 @@ export const en = {
     fetchAllTitle: "Fetch the skills here that aren't in the Library in one go: check them one by one or a whole Source at once when you confirm; the folders stay as they are",
     fetchAll: "Fetch all…",
     retrySources: "Re-search Sources",
+    retrySourcesFound: (n: number) => `Found ${count(n, "possible Source")} on skills.sh`,
+    retrySourcesNone: "No new Sources found on skills.sh",
+    retrySourcesFailed: "Couldn't re-search Sources. Try again later.",
     groups: "Groups",
     groupChipTitle: (name: string, on: boolean) =>
       `“${name}” ${on ? "is Group installed; click to uninstall (removes only this Group's Group install)" : "isn't Group installed; click to Group install"}`,
@@ -1708,7 +1712,7 @@ export const en = {
     sourceFolderMissing: "The Source folder is currently missing; checking this will recreate it with these edits",
     sourceFolderRootMissing: "The local Source directory is not on this machine and cannot be written back",
     sourceWriteBackDone: "Also written back to the local Source folder",
-    sourceWriteBackFailed: (reason: string) => `Could not write back to the local Source folder: ${reason}`,
+    sourceWriteBackFailed: "Could not write back to the local Source folder",
   },
 
   credentials: {

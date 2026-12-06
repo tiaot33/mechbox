@@ -5,7 +5,7 @@ import type { FetchUnmanagedResult, Skill, SkillID, UnmanagedSkill } from "@bind
 import { unmanagedSourceError } from "@/lib/errors";
 import { messages, useT } from "@/lib/i18n";
 import { currentSnapshot, type LibraryError } from "@/lib/library";
-import { foundSource, isSearchingSource, retryFindSource, useFoundSources } from "@/lib/found-sources";
+import { foundSource, isSearchingSource, retryFindSource, useFoundSources, useSearchingSources } from "@/lib/found-sources";
 import { handOverNote, outsideLinkNote } from "@/lib/unmanaged";
 import { sameNameFetchNote, sameNameInLibrary, twinNote } from "@/lib/same-name";
 import { scopeKey } from "@/lib/scope";
@@ -44,16 +44,19 @@ export async function fetchUnmanaged(skill: UnmanagedSkill) {
   const outside = skill.link_outside && skill.link_target ? outsideLinkNote(shortPath(s, skill.link_target)) : undefined;
   // 别的作用域里是同一个文件夹(这里链过去，或那里链过来，见 UnmanagedSkill.same_folder)的，库一起记为装在那里：确认时说出来。
   const companions = placeNames(s, skill.same_folder ?? []);
-  const r = await ui.open<FetchUnmanagedResult>((close) => (
+  const outcome = await ui.open<{ result: FetchUnmanagedResult; adopted: boolean }>((close) => (
     <FetchUnmanagedDialog handOver={handOverNote(s, skill, place)} skill={skill} twins={twins} same={same} outside={outside} companions={companions} close={close} />
   ));
-  if (!r) return;
+  if (!outcome) return;
+  const { result: r, adopted } = outcome;
   // 一句话说清它已在技能库里(提示要一眼读完),给下一步"装到别处…";它那一行换成库里技能的一行，闪一下。
-  const message = r.matched
-    ? t.matchedVersion(skill.name, r.skill.name)
-    : r.skill.collection_id
-      ? t.fetchedTracking(r.skill.name, r.skill.source.label)
-      : t.fetched(r.skill.name);
+  const message = adopted
+    ? t.adoptedInto(r.skill.name)
+    : r.matched
+      ? t.matchedVersion(skill.name, r.skill.name)
+      : r.skill.collection_id
+        ? t.fetchedTracking(r.skill.name, r.skill.source.label)
+        : t.fetched(r.skill.name);
   ui.toast(message, "ok", { label: t.installElsewhere, onClick: () => void chooseAndInstall([r.skill.id]) });
   flashSkill(r.skill.id, scopeKey(skill.scope));
 }
@@ -75,14 +78,15 @@ function FetchUnmanagedDialog({
 
   outside?: string; // 指向 Agent 目录以外的符号链接时的说明
   companions: string[]; // 别的作用域里是同一个文件夹的那几处，一起记为安装
-  close: (value?: FetchUnmanagedResult) => void;
+  close: (value?: { result: FetchUnmanagedResult; adopted: boolean }) => void;
 }) {
   const ui = useUI();
   const t = useT();
   // 确认框开着时才在 skills.sh 上找到来源的，用户还没动过链接就补上。
   const foundSources = useFoundSources();
+  const searchingSources = useSearchingSources();
   const found = foundSource(foundSources, skill);
-  const searching = isSearchingSource(skill);
+  const searching = isSearchingSource(skill, searchingSources);
   const [edited, setLink] = useState<string>();
   const [adoptInto, setAdoptInto] = useState<SkillID>(0);
   // 和库里某个技能一样、或显式选择归入已有技能时不问来源，也不带来源：入库只补记安装。
@@ -109,7 +113,7 @@ function FetchUnmanagedDialog({
       { onError: (err) => (setError(err), true) },
     );
     setBusy(false);
-    if (r) close(r);
+    if (r) close({ result: r, adopted: !same && adoptInto !== 0 });
   };
   return (
     <Modal
@@ -147,7 +151,7 @@ function FetchUnmanagedDialog({
           )}
           <Field label={t.actions.adoptIntoLabel}>
             <NativeSelect
-              className="unmanaged-adopt-into"
+              className="unmanaged-adopt-into w-full max-w-none"
               value={adoptInto ? String(adoptInto) : ""}
               onChange={(e) => setAdoptInto(Number(e.target.value) || 0)}
             >
@@ -176,7 +180,7 @@ function FetchUnmanagedDialog({
           <Hint className="unmanaged-source-note flex items-center gap-2">
             <span>{input ? t.actions.sourceNote(input === found, sourceWithRef(input, ref)) : t.actions.noSourceNote}</span>
             {!input && !skill.source_input && (
-              <Button variant="link" size="inline" className="unmanaged-retry-source shrink-0" disabled={searching} onClick={() => retryFindSource(skill)}>
+              <Button variant="link" size="inline" className="unmanaged-retry-source shrink-0" disabled={searching} onClick={() => void retryFindSource(skill)}>
                 {t.drawer.findSourceRetry}
               </Button>
             )}

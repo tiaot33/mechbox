@@ -16,7 +16,8 @@ import { sectionKey, type PageListing, type SkillSection } from "@/lib/pages";
 import { sourceLabel } from "@/lib/source";
 import { updatableCollections } from "@/lib/source-state";
 import { fetchable } from "@/lib/unmanaged";
-import { retryAllFoundSources } from "@/lib/found-sources";
+import { isSearchingAny, retryAllFoundSources, useSearchingSources } from "@/lib/found-sources";
+import { ui } from "@/lib/ui";
 import { closeDrawer, doneRestoreScroll, openScope, setArrange, toggleUnfolded, usePageListing, useScopeDirectory, useView } from "@/lib/view";
 import { MentionGraphPage } from "@/components/app/mention-graph/mention-graph";
 import { SearchLine } from "./search-line";
@@ -266,6 +267,14 @@ function ScopePage({ listing: page }: { listing: Extract<PageListing, { kind: "s
   // 这里的未纳管技能在同一层的别处有同名、内容不同的：行上和整批入库的确认里都说出来。
   // 还在比内容时，整批入库的入口先等着：确认要和行上一样写出同名不同内容的几份。
   const same = useSameNameCopies(scope);
+  const searchingSources = useSearchingSources();
+  const retryingSources = isSearchingAny(l.hereUnmanaged, searchingSources);
+  const onRetrySources = async () => {
+    const r = await retryAllFoundSources(l.hereUnmanaged);
+    if (r.failed) ui.toast(t.retrySourcesFailed, "error");
+    else if (r.found > 0) ui.toast(t.retrySourcesFound(r.found), "ok");
+    else ui.toast(t.retrySourcesNone);
+  };
   return (
     <>
       <ScopeSummary scope={scope} directory={directory} here={page.total} global={page.global} />
@@ -293,7 +302,13 @@ function ScopePage({ listing: page }: { listing: Extract<PageListing, { kind: "s
                 l.hereUnmanaged.some(fetchable) && (
                   <div className="flex items-center gap-1">
                     {l.hereUnmanaged.some((u) => fetchable(u) && !u.source_input && !u.skill_id && !u.source_latest_of) && (
-                      <Button variant="ghost" className="retry-unmanaged-sources shrink-0" onClick={() => retryAllFoundSources(l.hereUnmanaged)}>
+                      <Button
+                        variant="ghost"
+                        className="retry-unmanaged-sources shrink-0"
+                        loading={retryingSources}
+                        disabled={retryingSources}
+                        onClick={() => void onRetrySources()}
+                      >
                         {t.retrySources}
                       </Button>
                     )}

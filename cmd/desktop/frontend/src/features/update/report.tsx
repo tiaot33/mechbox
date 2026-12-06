@@ -26,7 +26,7 @@ function summarize(o: UpdateOutcome): string {
   const base = o.from ? t.summaryFromScope(o.from, o.label, o.placed, o.keptEdited, o.keptMissing) : t.summary(o.local, o.label, o.changed, o.placed, o.keptEdited, o.keptMissing);
   if (!o.sourceWriteBack) return base;
   if (o.sourceWriteBack.outcome === ReinstallOutcome.ReinstallFailed) {
-    return `${base} · ${fs.sourceWriteBackFailed(o.sourceWriteBack.error ? describeError(o.sourceWriteBack.error) : "")}`;
+    return `${base} · ${fs.sourceWriteBackFailed}`;
   }
   return `${base} · ${fs.sourceWriteBackDone}`;
 }

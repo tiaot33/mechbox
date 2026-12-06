@@ -11,7 +11,7 @@ import { scopeKey } from "./scope";
 // found 按作用域、技能目录与文件夹名记下这次打开 app 以来找过的：值是找到的来源，找过没找到的为 ""，不再重复找;
 // 找的过程中出错(取消、技能库报错)的不记，下次读到快照时再找。
 let found: ReadonlyMap<string, string> = new Map();
-const searching = new Set<string>();
+let searching: ReadonlySet<string> = new Set();
 // round 在拉回整库时加一：之前发出、晚返回的那一轮按旧库的作用域找的，结果不再记下。
 let round = 0;
 const listeners = new Set<() => void>();
@@ -25,27 +25,48 @@ function notify() {
   for (const listener of listeners) listener();
 }
 
-function findSources(unmanaged: UnmanagedSkill[]) {
+export interface SearchSourcesResult {
+  found: number;
+  failed: boolean;
+}
+
+function findSources(unmanaged: UnmanagedSkill[]): Promise<SearchSourcesResult> {
   const pending = unmanaged.filter((u) => {
     const key = folderKey(u.scope, u.directory, u.name);
     return !u.source_input && !u.skill_id && !u.source_latest_of && !found.has(key) && !searching.has(key);
   });
-  if (pending.length === 0) return;
+  if (pending.length === 0) return Promise.resolve({ found: 0, failed: false });
   const keys = pending.map((u) => folderKey(u.scope, u.directory, u.name));
-  for (const key of keys) searching.add(key);
+  const startedSearching = new Set(searching);
+  for (const key of keys) startedSearching.add(key);
+  searching = startedSearching;
+  notify();
   const started = round;
-  LibraryService.FindUnmanagedSources({ folders: pending.map((u) => ({ scope: u.scope, directory: u.directory, name: u.name })) }).then(
+  return LibraryService.FindUnmanagedSources({ folders: pending.map((u) => ({ scope: u.scope, directory: u.directory, name: u.name })) }).then(
     (results) => {
-      if (started !== round) return;
+      if (started !== round) return { found: 0, failed: false };
       const next = new Map(found);
       for (const key of keys) next.set(key, "");
-      for (const r of results ?? []) next.set(folderKey(r.scope, r.directory, r.name), r.source_input);
-      for (const key of keys) searching.delete(key);
+      let matched = 0;
+      for (const r of results ?? []) {
+        next.set(folderKey(r.scope, r.directory, r.name), r.source_input);
+        if (r.source_input) matched++;
+      }
+      const nextSearching = new Set(searching);
+      for (const key of keys) nextSearching.delete(key);
+      searching = nextSearching;
       found = next;
       notify();
+      return { found: matched, failed: false };
     },
     () => {
-      if (started === round) for (const key of keys) searching.delete(key);
+      if (started === round) {
+        const nextSearching = new Set(searching);
+        for (const key of keys) nextSearching.delete(key);
+        searching = nextSearching;
+        notify();
+      }
+      return { found: 0, failed: true };
     },
   );
 }
@@ -64,27 +85,27 @@ queryClient.getQueryCache().subscribe((event) => {
 export function forgetFoundSources() {
   round++;
   found = new Map();
-  searching.clear();
+  searching = new Set();
   notify();
 }
 
 // retryFindSource 清掉一个未纳管技能之前记下的空结果并立刻重新去 skills.sh 搜索来源。
-export function retryFindSource(skill: UnmanagedSkill) {
+export function retryFindSource(skill: UnmanagedSkill): Promise<SearchSourcesResult> {
   const key = folderKey(skill.scope, skill.directory, skill.name);
-  if (searching.has(key)) return;
+  if (searching.has(key)) return Promise.resolve({ found: 0, failed: false });
   if (found.get(key) === "") {
     const next = new Map(found);
     next.delete(key);
     found = next;
     notify();
   }
-  findSources([skill]);
+  return findSources([skill]);
 }
 
 // retryAllFoundSources 清掉这批未纳管技能里之前记下的空结果并重新向 skills.sh 搜索来源。
-export function retryAllFoundSources(unmanaged: UnmanagedSkill[]) {
+export function retryAllFoundSources(unmanaged: UnmanagedSkill[]): Promise<SearchSourcesResult> {
   const candidates = unmanaged.filter((u) => !u.source_input && !u.skill_id && !u.source_latest_of);
-  if (candidates.length === 0) return;
+  if (candidates.length === 0) return Promise.resolve({ found: 0, failed: false });
   const next = new Map(found);
   let changed = false;
   for (const u of candidates) {
@@ -98,12 +119,22 @@ export function retryAllFoundSources(unmanaged: UnmanagedSkill[]) {
     found = next;
     notify();
   }
-  findSources(candidates);
+  return findSources(candidates);
+}
+
+// useSearchingSources 订阅当前正在向 skills.sh 查找来源的未纳管技能集合。
+export function useSearchingSources(): ReadonlySet<string> {
+  return useSyncExternalStore(subscribe, () => searching);
 }
 
 // isSearchingSource 说明这个未纳管技能眼下是不是正在向 skills.sh 查找来源。
-export function isSearchingSource(skill: UnmanagedSkill): boolean {
-  return searching.has(folderKey(skill.scope, skill.directory, skill.name));
+export function isSearchingSource(skill: UnmanagedSkill, active: ReadonlySet<string> = searching): boolean {
+  return active.has(folderKey(skill.scope, skill.directory, skill.name));
+}
+
+// isSearchingAny 说明这批未纳管技能里是不是至少有一个正在向 skills.sh 查找来源。
+export function isSearchingAny(unmanaged: UnmanagedSkill[], active: ReadonlySet<string> = searching): boolean {
+  return unmanaged.some((u) => isSearchingSource(u, active));
 }
 
 function subscribe(listener: () => void) {

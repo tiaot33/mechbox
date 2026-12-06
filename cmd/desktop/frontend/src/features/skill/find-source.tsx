@@ -122,13 +122,13 @@ function FindSourceDialog({ skill, replace, close }: { skill: Skill; replace: bo
       <Field label={d.findSourceManualLabel}>
         <div className="flex items-center gap-2">
           <Input
-            className="find-source-manual font-mono"
+            className="find-source-manual flex-1 font-mono"
             value={manualInput}
             placeholder={d.findSourceManualPlaceholder}
             onChange={(e) => setManualInput(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && void bind(manualInput)}
           />
-          <Button variant="primary" disabled={!manualInput.trim() || !!attaching} onClick={() => void bind(manualInput)}>
+          <Button variant="primary" className="shrink-0" disabled={!manualInput.trim() || !!attaching} onClick={() => void bind(manualInput)}>
             {d.attachSource}
           </Button>
         </div>
