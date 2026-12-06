@@ -296,9 +296,17 @@ func (l *Library) AttachSource(ctx context.Context, req AttachSourceRequest) (sk
 		if err != nil {
 			return err
 		}
-		sourceID, err := joinCollection(ctx, tx, operation, sourced, name, followed == 0)
-		if err != nil {
-			return err
+		var sourceID int64
+		if prevSourceID != 0 && followed == prevSourceID {
+			sourceID = prevSourceID
+			if err := tx.MarkSeen(ctx, sourceID, []string{name}); err != nil {
+				return err
+			}
+		} else {
+			sourceID, err = joinCollection(ctx, tx, operation, sourced, name, followed == 0)
+			if err != nil {
+				return err
+			}
 		}
 		if err := tx.AttachSource(ctx, int64(req.SkillID), sourceID); err != nil {
 			return err
@@ -312,6 +320,8 @@ func (l *Library) AttachSource(ctx context.Context, req AttachSourceRequest) (sk
 			err = tx.MarkSourceVersion(ctx, int64(req.SkillID), string(sourced.skill.State), sourced.revision)
 		case slices.ContainsFunc(records, func(record sourceRecord) bool { return record.Matches(current.Files) }):
 			err = tx.MarkSourceVersion(ctx, int64(req.SkillID), "", "")
+		case prevSourceID != 0 && sourceID != prevSourceID:
+			err = tx.ResetSourceVersion(ctx, int64(req.SkillID))
 		case current.Base == 0:
 			err = tx.MarkMaybeEdited(ctx, int64(req.SkillID))
 		}

@@ -6,7 +6,7 @@
 // 来源那边的情况取 lib/source-state 的结论，和节标题的计数、更新页、左栏的更新数说的是同一回事。
 import { SkillScopeStatus, type MissingMention, type Skill, type SkillScopeInspection, type UnmanagedSkill } from "@bindings/internal/library";
 import { messages } from "./i18n";
-import { installedWhere, needsReinstall, reinstallAlerts, skillScopeIn, placesAt, skillScopeStatus } from "./installs";
+import { folderPresent, installedWhere, needsReinstall, reinstallAlerts, skillScopeIn, placesAt, skillScopeStatus } from "./installs";
 import { byLevel, byUrgency, type Mark } from "./level";
 import type { Snapshot } from "./library";
 import { missingAt, missingNames } from "./mentions";
@@ -15,7 +15,7 @@ import { eachPlace, globalScopesSeenFrom, placeLabel } from "./places";
 import { duplicateGlobalNote, sameNameInLibrary, sameNameNote, skillSameNameNote } from "./same-name";
 import { groupName, scopeKey, type ScopeKey } from "./scope";
 import { sourceState } from "./source-state";
-import { extraCopyNote, folderNotes, identicalIn, identicalState, notTakenOver, skillFileProblemText, unmanagedIn } from "./unmanaged";
+import { extraCopyNote, folderNotes, identicalIn, identicalState, notTakenOver, skillFileProblemText, unmanagedIn, unmanagedSkillName } from "./unmanaged";
 
 // RowAlert 是一行状态里的一条：级别、一句话(label)、悬停的说明(tip);className 是测试钩子。
 // plan 表示点它打开这个技能所在集合的更新计划;twins 是库里同名的另外几个技能，点它弹出菜单选一个打开。这两样由行组件接上。
@@ -112,7 +112,11 @@ export function skillRowState(s: Snapshot, skill: Skill, install: RowInstall, el
   // 合成一处的几个 Agent 各自装在不同目录时，每个文件夹的同名都说。
   const folders = install.places.length && !at?.fromGlobal ? install.places.map((p) => p.folder) : here ? [here.folder] : identical ? [identical.folder] : [];
   const same = at ? joinNotes(folders.map((folder) => sameNameNote(s, at.scope, folder))) : skillSameNameNote(s, skill.id);
-  const dup = at && !at.fromGlobal && here ? duplicateGlobalNote(s, at.scope, skill.id) : undefined;
+  const herePresent = install.places.some(folderPresent);
+  const dup =
+    at && !at.fromGlobal && (herePresent || (identical && identical.version_id === skill.version_id))
+      ? duplicateGlobalNote(s, at.scope, skill.id, skill.version_id)
+      : undefined;
   const own = [
     same && sameNameAlert(same),
     dup && { tone: "info" as const, label: t.duplicateGlobal, tip: dup.text, className: "duplicate-global-badge" },
@@ -281,16 +285,17 @@ export function unmanagedRowState(
     source && { text: found ? t.foundTitle(found) : t.recordedTitle(source), className: "unmanaged-source-how", detail: true },
     skill.link_target && { text: t.link(shortPath(s, skill.link_target)), className: "unmanaged-status" },
   ].filter((x): x is { text: string; className: string; detail?: boolean } => !!x);
+  const skillName = unmanagedSkillName(skill);
   const alerts = [
     same && sameNameAlert(same),
-    sameNameCopiesAlert(skill.name, copies),
+    sameNameCopiesAlert(skillName, copies),
     // 库里有同名的技能，而这里和它的哪个版本都不一样(一样的会认成那个技能):入库后会多出一个同名的。
     !library &&
       !newer &&
-      sameNameInLibrary(s, { id: 0, name: skill.name }).length > 0 && {
+      sameNameInLibrary(s, { id: 0, name: skillName }).length > 0 && {
         tone: "info" as const,
         label: t.twinsShort,
-        tip: t.libraryTwinTitle(skill.name),
+        tip: t.libraryTwinTitle(skillName),
         className: "library-twin",
       },
   ].filter((x): x is RowAlert => !!x);

@@ -475,6 +475,9 @@ func (l *Library) rollbackLocalSource(ctx context.Context, operation, folder str
 	if !exists {
 		return RollbackMissing, nil
 	}
+	if agentdir.LinkTarget(folder) != "" {
+		return RollbackModified, nil
+	}
 	state, err := agentdir.ReadFolder(ctx, folder, maxFetchFiles, maxFetchSize)
 	if err == nil {
 		err = state.Err
@@ -500,6 +503,12 @@ func (l *Library) rollbackLocalSource(ctx context.Context, operation, folder str
 	}
 	if err != nil || !disk.same(toDigests) {
 		return RollbackModified, nil
+	}
+	if state.Directory {
+		if err := agentdir.SyncFolder(ctx, folder, fromFiles); err != nil {
+			return "", err
+		}
+		return RollbackReinstalled, nil
 	}
 	change := &agentdir.Change{}
 	defer change.Rollback()

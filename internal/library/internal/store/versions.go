@@ -189,11 +189,15 @@ func (q queries) VersionFiles(ctx context.Context, versionID int64) ([]skillfile
 type VersionMatch struct {
 	VersionID int64
 	SkillID   int64
+	SkillName string
+	SourceID  int64
+	IsCurrent bool
 }
 
 func (q queries) VersionsWithFile(ctx context.Context, path, fingerprint string) ([]VersionMatch, error) {
 	rows, err := q.q.QueryContext(ctx, `
-		SELECT skill_versions.id, skill_versions.skill_id FROM version_files
+		SELECT skill_versions.id, skill_versions.skill_id, skills.name, ifnull(skills.source_id, 0), skill_versions.id = skills.current_version_id
+		FROM version_files
 		JOIN skill_versions ON skill_versions.id = version_files.version_id
 		JOIN skills ON skills.id = skill_versions.skill_id
 		WHERE version_files.path = ? AND version_files.fingerprint = ?
@@ -206,7 +210,7 @@ func (q queries) VersionsWithFile(ctx context.Context, path, fingerprint string)
 	var matches []VersionMatch
 	for rows.Next() {
 		var match VersionMatch
-		if err := rows.Scan(&match.VersionID, &match.SkillID); err != nil {
+		if err := rows.Scan(&match.VersionID, &match.SkillID, &match.SkillName, &match.SourceID, &match.IsCurrent); err != nil {
 			return nil, fmt.Errorf("read version: %w", wrap(err))
 		}
 		matches = append(matches, match)

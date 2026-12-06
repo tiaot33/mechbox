@@ -232,11 +232,15 @@ func (l *Library) writeLocalFolder(ctx context.Context, operation, folder string
 	if err != nil {
 		return "", fmt.Errorf("inspect local source folder: %w", err)
 	}
+	syncInPlace := false
 	if !exists {
 		if !overwrite {
 			return "", preconditionError(operation, "local source folder is missing; confirm overwrite to recreate it", ErrorDetails{Path: folder})
 		}
 	} else {
+		if agentdir.LinkTarget(folder) != "" {
+			return "", preconditionError(operation, "local source folder is a symbolic link", ErrorDetails{Path: folder})
+		}
 		state, err := agentdir.ReadFolder(ctx, folder, maxFetchFiles, maxFetchSize)
 		if err == nil {
 			err = state.Err
@@ -257,6 +261,13 @@ func (l *Library) writeLocalFolder(ctx context.Context, operation, folder string
 				return "", preconditionError(operation, "local source folder has unimported edits; confirm overwrite to replace it", ErrorDetails{Path: folder})
 			}
 		}
+		syncInPlace = state.Directory
+	}
+	if syncInPlace {
+		if err := agentdir.SyncFolder(ctx, folder, files); err != nil {
+			return "", err
+		}
+		return Reinstalled, nil
 	}
 	change := &agentdir.Change{}
 	defer change.Rollback()

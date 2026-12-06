@@ -74,10 +74,10 @@ export function pageTitle(s: Snapshot, page: Page): string {
 
 // ---------- 搜索与行的先后 ----------
 
-// matches 是搜索：名字或描述里含有输入的文字，不分大小写;没输入时都算。
-export function matches(search: string, item: { name: string; description?: string }): boolean {
+// matches 是搜索：名字(含未纳管技能的 SKILL.md 技能名)或描述里含有输入的文字，不分大小写;没输入时都算。
+export function matches(search: string, item: { name: string; skill_name?: string; description?: string }): boolean {
   const text = search.trim().toLowerCase();
-  return !text || (item.name + " " + (item.description ?? "")).toLowerCase().includes(text);
+  return !text || [item.name, item.skill_name, item.description].filter(Boolean).join(" ").toLowerCase().includes(text);
 }
 
 // changedAt 是技能最近一次变化：更新带来新版本的时间，从没更新过时是入库时间。Go 的零值时间当作没有。
@@ -175,7 +175,7 @@ export interface ScopeListing {
 }
 
 function scopeListing(s: Snapshot, key: ScopeKey, arrange: Arrange, search: string): ScopeListing {
-  const hit = (x: { name: string; description?: string }) => matches(search, x);
+  const hit = (x: { name: string; skill_name?: string; description?: string }) => matches(search, x);
   // 和库里某个技能一样的未纳管文件夹(identicalIn)就是那个技能：列在上面库里的技能里，不进"不在技能库里"。
   const split = splitIdentical(unmanagedIn(s, key));
   const hereIDs = new Set([...placesIn(s, key).map((p) => p.skill_id), ...split.identical.map((u) => u.skill_id!)]);
@@ -248,7 +248,7 @@ export function projectScopes(s: Snapshot, project: ProjectID): Scope[] {
 
 // projectAgents 是项目页按 Agent 分的节：项目里装有技能的 Agent(见 projectAgentsIn)各一节;搜索时只留有结果的节。
 export function projectAgents(s: Snapshot, project: ProjectID, search: string): ProjectAgent[] {
-  const hit = (x: { name: string; description?: string }) => matches(search, x);
+  const hit = (x: { name: string; skill_name?: string; description?: string }) => matches(search, x);
   const byName = (a: { name: string }, b: { name: string }) => collator.compare(a.name, b.name);
   return projectAgentsIn(s, project)
     .map((agent) => {

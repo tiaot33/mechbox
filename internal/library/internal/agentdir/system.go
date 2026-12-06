@@ -37,6 +37,7 @@ type fileSystem interface {
 
 	mkdirStage(directory, stage string, mode fs.FileMode) error
 	writeFiles(stage string, files []skillfile.File) error
+	syncFolder(ctx context.Context, folder string, files []skillfile.File) error
 	copyTree(ctx context.Context, from, stage string) error
 	rename(from, to string) error
 	removeTree(path string) error

@@ -342,6 +342,9 @@ func (l *Library) inspectLocalSourceTarget(ctx context.Context, src store.Source
 	if !state.Exists {
 		return &LocalSourceTarget{Folder: folder, Status: LocalSourceMissing}, nil
 	}
+	if state.LinkTarget != "" {
+		return &LocalSourceTarget{Folder: folder, Status: LocalSourceModified}, nil
+	}
 	if state.Err != nil {
 		return &LocalSourceTarget{Folder: folder, Status: LocalSourceModified}, nil
 	}

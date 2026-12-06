@@ -389,6 +389,12 @@ func (t *Tx) AttachSource(ctx context.Context, skillID, sourceID int64) error {
 	`, sourceID, skillID); err != nil {
 		return fmt.Errorf("attach source: %w", wrap(err))
 	}
+	if _, err := t.q.ExecContext(ctx, `DELETE FROM skipped_changes WHERE skill_id = ?`, skillID); err != nil {
+		return fmt.Errorf("attach source: %w", wrap(err))
+	}
+	if _, err := t.q.ExecContext(ctx, `DELETE FROM rejected_renames WHERE skill_id = ?`, skillID); err != nil {
+		return fmt.Errorf("attach source: %w", wrap(err))
+	}
 	return t.ForgetRenames(ctx, skillID)
 }
 
@@ -408,6 +414,16 @@ func (t *Tx) MarkMaybeEdited(ctx context.Context, skillID int64) error {
 		WHERE id = (SELECT current_version_id FROM skills WHERE id = ?)
 	`, skillID); err != nil {
 		return fmt.Errorf("mark current version: %w", wrap(err))
+	}
+	return nil
+}
+
+func (t *Tx) ResetSourceVersion(ctx context.Context, skillID int64) error {
+	if _, err := t.q.ExecContext(ctx, `
+		UPDATE skill_versions SET source_state = '', revision = '', base_version_id = NULL, maybe_edited = 1
+		WHERE id = (SELECT current_version_id FROM skills WHERE id = ?)
+	`, skillID); err != nil {
+		return fmt.Errorf("reset current version source: %w", wrap(err))
 	}
 	return nil
 }

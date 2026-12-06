@@ -371,6 +371,142 @@ func (native) writeFiles(stage string, files []skillfile.File) error {
 	return nil
 }
 
+func (native) syncFolder(ctx context.Context, folder string, files []skillfile.File) error {
+	info, err := os.Lstat(folder)
+	if err != nil {
+		return fmt.Errorf("inspect skill folder: %w", err)
+	}
+	if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("sync skill folder: %w", ErrIrregularFile)
+	}
+	existingFiles := map[string]bool{}
+	existingDirs := map[string]bool{}
+	var dirOrder []string
+	if err := filepath.WalkDir(folder, func(current string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if current == folder {
+			return nil
+		}
+		if skillfile.Ignored(entry.Name()) {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		relative, err := filepath.Rel(folder, current)
+		if err != nil {
+			return err
+		}
+		slashed := filepath.ToSlash(relative)
+		if entry.IsDir() {
+			existingDirs[slashed] = true
+			dirOrder = append(dirOrder, slashed)
+		} else {
+			existingFiles[slashed] = true
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("scan skill folder: %w", err)
+	}
+	wantedFiles := make(map[string]bool, len(files))
+	wantedDirs := map[string]bool{}
+	for _, file := range files {
+		wantedFiles[file.Path] = true
+		for parent := pathDir(file.Path); parent != ""; parent = pathDir(parent) {
+			wantedDirs[parent] = true
+		}
+	}
+	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if existingDirs[file.Path] {
+			if err := (native{}).removeTree(filepath.Join(folder, filepath.FromSlash(file.Path))); err != nil {
+				return fmt.Errorf("replace skill entry: %w", err)
+			}
+			delete(existingDirs, file.Path)
+		}
+		for parent := pathDir(file.Path); parent != ""; parent = pathDir(parent) {
+			if existingFiles[parent] {
+				if err := os.Remove(filepath.Join(folder, filepath.FromSlash(parent))); err != nil && !errors.Is(err, fs.ErrNotExist) {
+					return fmt.Errorf("replace skill entry: %w", err)
+				}
+				delete(existingFiles, parent)
+			}
+		}
+		target := filepath.Join(folder, filepath.FromSlash(file.Path))
+		parentDir := filepath.Dir(target)
+		if err := os.MkdirAll(parentDir, 0o755); err != nil {
+			return fmt.Errorf("create skill folder: %w", err)
+		}
+		mode := os.FileMode(0o644)
+		if file.Mode == skillfile.ModeExecutable {
+			mode = 0o755
+		}
+		if err := writeAtomicFile(parentDir, target, file.Content, mode); err != nil {
+			return fmt.Errorf("write skill file: %w", err)
+		}
+	}
+	for existing := range existingFiles {
+		if wantedFiles[existing] {
+			continue
+		}
+		if err := os.Remove(filepath.Join(folder, filepath.FromSlash(existing))); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("remove obsolete skill file: %w", err)
+		}
+	}
+	for i := len(dirOrder) - 1; i >= 0; i-- {
+		dir := dirOrder[i]
+		if wantedDirs[dir] || !existingDirs[dir] {
+			continue
+		}
+		_ = os.Remove(filepath.Join(folder, filepath.FromSlash(dir)))
+	}
+	return nil
+}
+
+func pathDir(slashed string) string {
+	index := strings.LastIndexByte(slashed, '/')
+	if index < 0 {
+		return ""
+	}
+	return slashed[:index]
+}
+
+func writeAtomicFile(dir, target string, content []byte, mode os.FileMode) error {
+	tmp, err := os.CreateTemp(dir, ".mechbox-write-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(name)
+		}
+	}()
+	if _, err := tmp.Write(content); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(name, mode); err != nil {
+		return err
+	}
+	if err := os.Rename(name, target); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
 func (native) copyTree(ctx context.Context, from, stage string) error {
 	type directoryMode struct {
 		path string

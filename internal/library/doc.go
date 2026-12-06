@@ -248,8 +248,8 @@
 // 两个 Agent 的目录(数据库里存的相对路径)是不是同一个目录都按那一处的根判断(projects.go 的 sameDirectoryIn):全局看主目录,
 // 项目看项目根;根所在的卷不区分大小写时只差大小写的算同一个,WSL 发行版里的总是区分。store 里认一处安装、找一处的全部记录时用调用方给的
 // store.SameDirectory;改 Agent 目录时哪些安装的目录还在(keptDirectory)也按每一处的根判断,项目层级的组安装要全部已登记项目的根都不区分大小写才算还在。
-// 认出未纳管技能是库里的哪个技能只在 fetch_unmanaged.go 的 matchingSkill 里做:列出(recognizeUnmanaged)、整批入库计划与找来源
-// 用列出时认出的结果,入库每读一次文件夹认一次。
+// 技能身份识别、同内容无来源技能收编与入库守门统一收口在 identity.go(resolveSkillIdentity、matchAdoptableSkill、
+// ingestSkill、verifyScopeBind、sameSkillIdentity):未纳管列出、同名检查、来源入库预览、入库与显式归入共用同一套判定。
 // Windows 本机的目录(不经 WSL 的那些)读不出可执行位:agentdir 读出的文件夹带 NoModes,里面的文件都按普通文件给出。
 // 要把这样的磁盘内容记进库(用目录里的修改更新、连同来源入库)时,可执行位取库里那一版或来源里的(diskFiles.as)。
 //

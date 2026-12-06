@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -200,6 +201,18 @@ func (c *Change) Done() {
 	for _, entry := range c.trashed {
 		_ = removeTree(entry.trash)
 	}
+}
+
+func SyncFolder(ctx context.Context, folder string, files []skillfile.File) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	for _, file := range files {
+		if !filepath.IsLocal(file.Path) || skillfile.Ignored(file.Path) {
+			return fmt.Errorf("invalid skill path: %s", file.Path)
+		}
+	}
+	return on(folder).syncFolder(ctx, folder, files)
 }
 
 func removeTree(path string) error {

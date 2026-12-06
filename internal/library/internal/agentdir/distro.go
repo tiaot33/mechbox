@@ -176,10 +176,30 @@ mv -- "$1" "$2"`
 	removeScript = `[ -e "$1" ] || [ -L "$1" ] || exit 0
 [ -L "$1" ] || find "$1" -type d ! -perm -700 -exec chmod u+rwx {} + 2>/dev/null
 rm -rf -- "$1"`
+	cleanManagedScript = `[ -d "$1" ] && [ ! -L "$1" ] || exit 3
+clean_dir() {
+	for p in "$1"/* "$1"/.*; do
+		[ -e "$p" ] || [ -L "$p" ] || continue
+		b=${p##*/}
+		case $b in
+		.|..|IGNORED) continue ;;
+		esac
+		if [ -d "$p" ] && [ ! -L "$p" ]; then
+			clean_dir "$p" 1
+		else
+			rm -f -- "$p"
+		fi
+	done
+	[ "${2:-}" = 1 ] && rmdir -- "$1" 2>/dev/null || :
+}
+clean_dir "$1"`
 	readBatchBytes = 64 << 20
 )
 
-var inspectWithPrune = strings.Replace(inspectScript, "PRUNE", prunePattern(), 1)
+var (
+	inspectWithPrune      = strings.Replace(inspectScript, "PRUNE", prunePattern(), 1)
+	cleanManagedWithRules = strings.Replace(cleanManagedScript, "IGNORED", ignoredCasePattern(), 1)
+)
 
 func prunePattern() string {
 	var names []string
@@ -187,6 +207,18 @@ func prunePattern() string {
 		names = append(names, "-name '"+name+"'")
 	}
 	return `\( ` + strings.Join(names, " -o ") + ` \)`
+}
+
+func ignoredCasePattern() string {
+	var patterns []string
+	for _, pattern := range skillfile.IgnoredPatterns() {
+		if strings.ContainsAny(pattern, "*?[") {
+			patterns = append(patterns, pattern)
+		} else {
+			patterns = append(patterns, "'"+pattern+"'")
+		}
+	}
+	return strings.Join(patterns, "|")
 }
 
 func (d distro) key() string { return "wsl:" + strings.ToLower(d.name) }
@@ -667,6 +699,13 @@ func (d distro) writeFiles(stage string, files []skillfile.File) error {
 		return fmt.Errorf("write skill file: %w", err)
 	}
 	return nil
+}
+
+func (d distro) syncFolder(ctx context.Context, folder string, files []skillfile.File) error {
+	if _, err := d.run(ctx, "clean", folder, cleanManagedWithRules, d.linux(folder)); err != nil {
+		return fmt.Errorf("sync skill folder: %w", err)
+	}
+	return d.writeFiles(folder, files)
 }
 
 func extractScript(archive []byte) string {

@@ -12,6 +12,9 @@ export function unmanagedIn(s: Snapshot, key: ScopeKey): UnmanagedSkill[] {
   return s.unmanaged.filter((u) => scopeKey(u.scope) === key);
 }
 
+// unmanagedSkillName 是未纳管文件夹里 SKILL.md 声明的技能名;和文件夹名相同或读不出时回退为文件夹名。
+export const unmanagedSkillName = (u: Pick<UnmanagedSkill, "name" | "skill_name">) => u.skill_name || u.name;
+
 // fetchable 是能入库的未纳管技能:SKILL.md 写错了的(invalid)不算。整批入库的入口只在有能入库的时候出现。
 export function fetchable(u: UnmanagedSkill): boolean {
   return !u.invalid;

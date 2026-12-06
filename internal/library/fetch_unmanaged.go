@@ -30,15 +30,16 @@ type FetchUnmanagedRequest struct {
 	// SourceRef 是来源的分支或 tag,同 PreviewFetchRequest.Ref,只对 Git 类来源有意义;预填 UnmanagedSkill.SourceRef。
 	SourceRef string `json:"source_ref,omitempty"`
 	// AdoptInto 不为 0 时表示用户显式把这个同名但内容不同的未纳管文件夹归入库里已有的该技能(补记为该技能装在这个作用域,
-	// 磁盘不改任何字节,之后巡检按实际内容显示为 modified/current,可按需用目录修改更新或重新安装)。不能与 SourceInput / SourceRef 同传。
+	// 磁盘不改任何字节,之后巡检按实际内容显示为 modified/current,可按需用目录修改更新或重新安装)。不能与 SourceInput / SourceRef 同传;
+	// 文件夹里的技能名与目标技能不同、或该作用域已经装着目标技能时返回 FailedPrecondition。
 	AdoptInto SkillID `json:"adopt_into,omitzero"`
 }
 
 // FetchUnmanagedResult 是从作用域入库的结果。
 type FetchUnmanagedResult struct {
-	// Skill 是记为装在这个作用域的库里的技能:新入库的技能,或 Matched 时内容一致的那个技能。
+	// Skill 是记为装在这个作用域的库里的技能:新入库的技能,或 Matched 时复用的已有技能。
 	Skill Skill `json:"skill"`
-	// Matched 为 true 表示文件夹的内容和库里这个技能的某个版本完全一致:没有新建技能,只给它补记了这一处安装。
+	// Matched 为 true 表示没有新建技能,只给库里这个已有技能补记了这一处安装(文件夹内容与库里某版本完全一致,或经 AdoptInto 显式归入)。
 	Matched bool `json:"matched,omitzero"`
 }
 
@@ -195,20 +196,14 @@ func (l *Library) unmanagedFolders(ctx context.Context, operation string, reques
 		}
 		folders = append(folders, folder)
 	}
-	matched, _, err := matchingSkill(ctx, l.store, folders[0].disk)
-	if err != nil || matched == 0 {
-		return folders, matched, err
+	matched, err := resolveSkillIdentity(ctx, l.store, folders[0].disk, nil)
+	if err != nil || matched.skillID == 0 {
+		return folders, int64(matched.skillID), err
 	}
-	for _, folder := range folders {
-		place, err := l.installedAt(ctx, SkillID(matched), folder.target)
-		if err != nil {
-			return nil, 0, err
-		}
-		if place.installed() && place.target.relative != folder.target.relative {
-			return nil, 0, preconditionError(operation, "the agent already has this skill in another directory", ErrorDetails{Path: folder.path, SkillID: SkillID(matched)})
-		}
+	if err := l.verifyScopeBind(ctx, operation, matched.skillID, folders, false); err != nil {
+		return nil, 0, err
 	}
-	return folders, matched, nil
+	return folders, int64(matched.skillID), nil
 }
 
 func (l *Library) unmanagedFolder(ctx context.Context, operation string, req FolderInScope) (unmanagedFolder, error) {
@@ -279,23 +274,16 @@ func (l *Library) withSameFolders(ctx context.Context, operation string, folders
 }
 
 func (l *Library) adoptIntoSkill(ctx context.Context, operation string, requested []FolderInScope, targetID SkillID) (FetchUnmanagedResult, error) {
-	if _, err := l.store.GetSkill(ctx, int64(targetID)); err != nil {
-		return FetchUnmanagedResult{}, err
-	}
 	folders := make([]unmanagedFolder, 0, len(requested))
 	for _, each := range requested {
 		folder, err := l.unmanagedFolder(ctx, operation, each)
 		if err != nil {
 			return FetchUnmanagedResult{}, err
 		}
-		place, err := l.installedAt(ctx, targetID, folder.target)
-		if err != nil {
-			return FetchUnmanagedResult{}, err
-		}
-		if place.installed() && place.target.relative != folder.target.relative {
-			return FetchUnmanagedResult{}, preconditionError(operation, "the agent already has this skill in another directory", ErrorDetails{Path: folder.path, SkillID: targetID})
-		}
 		folders = append(folders, folder)
+	}
+	if err := l.verifyScopeBind(ctx, operation, targetID, folders, true); err != nil {
+		return FetchUnmanagedResult{}, err
 	}
 	return l.fetchWithoutSource(ctx, folders, int64(targetID))
 }
@@ -772,11 +760,6 @@ func (l *Library) FetchUnmanagedSkills(ctx context.Context, req FetchUnmanagedSk
 	return results, nil
 }
 
-type versionReader interface {
-	VersionsWithFile(ctx context.Context, path, fingerprint string) ([]store.VersionMatch, error)
-	VersionDigests(ctx context.Context, versionID int64) (map[string]skillfile.Digest, error)
-}
-
 func (l *Library) validateFetchUnmanaged(ctx context.Context, operation string, req FetchUnmanagedSkillsRequest) error {
 	ctx, unlock := l.sharedOperation(ctx)
 	defer unlock()
@@ -818,47 +801,6 @@ func recordFetchedFolders(ctx context.Context, tx *store.Tx, id int64, folders [
 		}
 	}
 	return nil
-}
-
-func matchingSkill(ctx context.Context, reader versionReader, disk diskFiles) (int64, int64, error) {
-	manifest, ok := disk.digests["SKILL.md"]
-	if !ok {
-		return 0, 0, nil
-	}
-	matches, err := reader.VersionsWithFile(ctx, "SKILL.md", manifest.Fingerprint)
-	if err != nil {
-		return 0, 0, err
-	}
-	for _, match := range matches {
-		version, err := reader.VersionDigests(ctx, match.VersionID)
-		if err != nil {
-			return 0, 0, err
-		}
-		if disk.same(version) {
-			return match.SkillID, match.VersionID, nil
-		}
-	}
-	return 0, 0, nil
-}
-
-type recognition struct {
-	skillID        SkillID
-	versionID      VersionID
-	sourceLatestOf SkillID
-}
-
-func recognize(ctx context.Context, reader versionReader, disk diskFiles, latests []store.SourceLatest) (recognition, error) {
-	skillID, versionID, err := matchingSkill(ctx, reader, disk)
-	if err != nil || skillID != 0 {
-		return recognition{skillID: SkillID(skillID), versionID: VersionID(versionID)}, err
-	}
-	sum := skillfile.Sum(disk.files)
-	for _, latest := range latests {
-		if latest.Content == sum {
-			return recognition{sourceLatestOf: SkillID(latest.SkillID)}, nil
-		}
-	}
-	return recognition{}, nil
 }
 
 type sourceRecords struct {

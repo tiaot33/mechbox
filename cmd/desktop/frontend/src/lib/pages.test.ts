@@ -195,4 +195,12 @@ describe("pageSkills", () => {
     expect([...pageSkills(s, { kind: "project", project: 1 })]).toEqual([10]);
     expect([...pageSkills(s, { kind: "scope", scope: "claude-code@1" })].sort()).toEqual([10, 11]);
   });
+
+  it("搜索能按未纳管技能的 skill_name 命中", () => {
+    const renamed = { ...unmanaged("review-local", "claude-code", 1), skill_name: "review" };
+    const listing = scopeListing(snapshot({ ...s, unmanaged: [renamed] }), "claude-code@1", "collection", "review");
+    expect(listing.hereUnmanaged.map((u) => u.name)).toEqual(["review-local"]);
+    const agents = projectAgents(snapshot({ ...s, unmanaged: [renamed] }), 1, "review");
+    expect(agents[0]?.unmanaged.map((u) => u.name)).toEqual(["review-local"]);
+  });
 });

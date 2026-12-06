@@ -4,6 +4,7 @@ import {
   SameNamePairKind,
   SameNameRule,
   ScopeKind,
+  SkillScopeStatus,
   type Agent,
   type PlannedUnmanagedSkill,
   type SameNameFolder,
@@ -138,6 +139,39 @@ describe("skillSameNameNote", () => {
     expect(duplicateGlobalNote(s, "codex@1", 4)?.text).toBe("全局也装了同一个技能，Codex 里两份都会出现");
     expect(duplicateGlobalNote(s, "codex@0", 4)).toBeUndefined();
   });
+
+  it("全局侧是与当前版本一致的未纳管副本时，项目里照样给重复安装轻提示;旧版本不误触发", () => {
+    const s = snapshot({
+      agents: [{ ...agent("codex", ".agents/skills"), name: "Codex", same_name: SameNameRule.SameNameBothShown }],
+      skills: [{ id: 4, name: "docs", version_id: 10 }] as Snapshot["skills"],
+      unmanaged: [{ ...unmanaged("docs", "codex"), folder: "/home/.agents/skills/docs", skill_id: 4, version_id: 10 }],
+    } as Partial<Snapshot>);
+    expect(duplicateGlobalNote(s, "codex@1", 4, 10)?.text).toBe("全局也装了同一个技能，Codex 里两份都会出现");
+    expect(duplicateGlobalNote(s, "codex@1", 4, 11)).toBeUndefined();
+  });
+
+  it("全局文件夹已缺失、或被动共享的 Agent 已被关闭显示时，不误报 duplicateGlobalNote", () => {
+    const missing = snapshot({
+      agents: [{ ...agent("claude-code", ".claude/skills"), name: "Claude Code", same_name: SameNameRule.SameNameGlobalWins }],
+      skillScopes: [
+        { skill_id: 4, scope: where("claude-code"), folder: "/home/.claude/skills/docs", status: SkillScopeStatus.SkillScopeMissing } as SkillScopeInspection,
+      ],
+    } as Partial<Snapshot>);
+    expect(duplicateGlobalNote(missing, "claude-code@1", 4)).toBeUndefined();
+
+    const hiddenPassive = snapshot({
+      agents: [
+        { ...agent("cline", ".agents/skills"), name: "Cline", global_directories: ["/home/.agents/skills"], same_name: SameNameRule.SameNameUnknown },
+        { ...agent("codex", ".agents/skills"), name: "Codex", global_directories: ["/home/.agents/skills"], same_name: SameNameRule.SameNameBothShown },
+      ],
+      agentsShown: { codex: false },
+      skillScopes: [
+        { skill_id: 4, scope: where("cline"), folder: "/home/.agents/skills/docs", status: SkillScopeStatus.SkillScopeCurrent } as SkillScopeInspection,
+        { skill_id: 4, scope: where("codex"), folder: "/home/.agents/skills/docs", status: SkillScopeStatus.SkillScopeCurrent, shared_only: true } as SkillScopeInspection,
+      ],
+    } as Partial<Snapshot>);
+    expect(duplicateGlobalNote(hiddenPassive, "cline@1", 4)?.text).toBe("全局也装了同一个技能");
+  });
 });
 
 describe("同名不同内容的几份", () => {
@@ -176,5 +210,11 @@ describe("同名不同内容的几份", () => {
       { name: "pdf", conflict: true, folders: [copy] },
     ] as PlannedUnmanagedSkill[];
     expect(sameNameCopies(plan, "codex@0").size).toBe(0);
+  });
+
+  it("文件夹名与 SKILL.md 里的 skill_name 不同时，按 skill_name 判定同一层同名", () => {
+    const a = { ...u("notes-local", "claude-code", "/home/.claude/skills/notes-local"), skill_name: "notes" };
+    const b = { ...u("notes-codex", "codex", "/home/.agents/skills/notes-codex"), skill_name: "notes" };
+    expect(sameNameScopes(snapshot({ unmanaged: [a, b] }), "claude-code@0")).toEqual([where("claude-code"), where("codex")]);
   });
 });

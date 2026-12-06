@@ -158,6 +158,7 @@ type previewState struct {
 	snapshot    source.Snapshot
 	candidates  []discovery.Candidate
 	diagnostics []discovery.Diagnostic
+	probed      map[string]source.Skill
 	timer       *time.Timer
 	fetching    bool
 	audits      map[string]SkillAudit
@@ -189,7 +190,7 @@ type previewState struct {
 //
 // 省略 Ref 时发现默认分支,失败返回 SourceUnreachable,不假定 main。
 // 入库预览钉住来源当时的内容:GitHub 只取各候选 SKILL.md 并钉住当时的 commit;Git 仓库浅克隆一次并钉住 commit;
-// 直接下载一次读完整个文件;well-known 钉住索引,技能文件在入库时按索引读取;本地目录把候选文件读进内存作为快照
+// 直接下载一次读完整个文件;well-known 钉住索引,技能文件通常在入库时按索引读取(库里已有同名无来源技能时会预先读取该候选核对内容并复用给入库);本地目录把候选文件读进内存作为快照
 // (候选文件累计超过 1000 个或 64 MiB 返回 SourceInvalid),之后目录再被改动也不影响入库。本地来源的身份是该目录的绝对路径,
 // 同一目录下的技能归入同一 Collection。一个有效候选都没有时返回 SourceInvalid,诊断写在错误信息里。
 // 返回的候选元数据与诊断供调用方保存、展示,修改返回值不影响入库预览。
@@ -234,6 +235,10 @@ func (l *Library) PreviewFetch(ctx context.Context, req PreviewFetchRequest) (pr
 	if err != nil {
 		return FetchPreview{}, err
 	}
+	probed, err := l.probeAdoptableCandidates(ctx, record, snapshot, candidates)
+	if err != nil {
+		return FetchPreview{}, err
+	}
 	ctx, unlock := l.sharedOperation(ctx)
 	defer unlock()
 	l.previewMu.Lock()
@@ -244,7 +249,7 @@ func (l *Library) PreviewFetch(ctx context.Context, req PreviewFetchRequest) (pr
 	if err := ctx.Err(); err != nil {
 		return FetchPreview{}, err
 	}
-	state := &previewState{source: record, snapshot: snapshot, candidates: candidates, diagnostics: diagnostics}
+	state := &previewState{source: record, snapshot: snapshot, candidates: candidates, diagnostics: diagnostics, probed: probed}
 	listed, err := l.listCandidates(ctx, state)
 	if err != nil {
 		return FetchPreview{}, err
@@ -335,18 +340,41 @@ func inputField(err error, field string) error {
 	return err
 }
 
+func (l *Library) probeAdoptableCandidates(ctx context.Context, record store.Source, snapshot source.Snapshot, candidates []discovery.Candidate) (map[string]source.Skill, error) {
+	probeNames, err := l.adoptableCandidateNames(ctx, record, candidates)
+	if err != nil || len(probeNames) == 0 {
+		return nil, err
+	}
+	probed := make(map[string]source.Skill, len(probeNames))
+	for _, name := range probeNames {
+		fetched, err := snapshot.Fetch(ctx, []string{name})
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			continue
+		}
+		if len(fetched) == 1 {
+			probed[name] = fetched[0]
+		}
+	}
+	return probed, nil
+}
+
+func (l *Library) adoptableCandidateNames(ctx context.Context, record store.Source, candidates []discovery.Candidate) ([]string, error) {
+	ctx, unlock := l.sharedOperation(ctx)
+	defer unlock()
+	known, err := l.store.SourceSkills(ctx, record.Type, record.Locator)
+	if err != nil {
+		return nil, err
+	}
+	return adoptableCandidateNames(ctx, l.store, candidates, known.Fetched)
+}
+
 func (l *Library) listCandidates(ctx context.Context, state *previewState) ([]Candidate, error) {
 	known, err := l.store.SourceSkills(ctx, state.source.Type, state.source.Locator)
 	if err != nil {
 		return nil, err
-	}
-	sourceless, err := l.store.SourcelessSkills(ctx)
-	if err != nil {
-		return nil, err
-	}
-	sourcelessNames := map[string]bool{}
-	for _, name := range sourceless {
-		sourcelessNames[name] = true
 	}
 	candidates := make([]Candidate, len(state.candidates))
 	mentions := candidateMentions(state.candidates)
@@ -354,51 +382,18 @@ func (l *Library) listCandidates(ctx context.Context, state *previewState) ([]Ca
 		fetched := known.Fetched[c.Name]
 		isNew := len(known.Fetched) > 0 && fetched == 0 && !known.Seen[c.Name]
 		var matchesSkill SkillID
-		if fetched == 0 && sourcelessNames[c.Name] {
-			if matched, err := l.matchSourcelessCandidate(ctx, state, c, sourceless); err != nil {
-				return nil, err
-			} else {
-				matchesSkill = matched
+		if fetched == 0 {
+			if probed, ok := state.probed[c.Name]; ok {
+				matched, err := matchAdoptableSkill(ctx, l.store, c.Name, diskFiles{files: probed.Files, digests: skillfile.Digests(probed.Files)})
+				if err != nil {
+					return nil, err
+				}
+				matchesSkill = matched.skillID
 			}
 		}
 		candidates[i] = Candidate{Fetched: SkillID(fetched), MatchesSkillID: matchesSkill, New: isNew, PluginName: c.PluginName, Name: c.Name, Description: c.Description, Path: c.Path, Mentions: mentions[i], AgentSettings: agentSettingsOf(c.SkillMD, c.CodexMetadata)}
 	}
 	return candidates, nil
-}
-
-func (l *Library) matchSourcelessCandidate(ctx context.Context, state *previewState, c discovery.Candidate, sourceless map[int64]string) (SkillID, error) {
-	if len(c.SkillMD) == 0 {
-		return 0, nil
-	}
-	matches, err := l.store.VersionsWithFile(ctx, "SKILL.md", skillfile.Fingerprint(c.SkillMD))
-	if err != nil {
-		return 0, err
-	}
-	hasCandidate := false
-	for _, match := range matches {
-		if sourceless[match.SkillID] == c.Name {
-			hasCandidate = true
-			digests, err := l.store.VersionDigests(ctx, match.VersionID)
-			if err != nil {
-				return 0, err
-			}
-			if len(digests) == 1 && state.source.Type == string(SourceGitHub) {
-				return SkillID(match.SkillID), nil
-			}
-		}
-	}
-	if !hasCandidate || state.source.Type == string(SourceGitHub) || state.source.Type == string(SourceWellKnown) {
-		return 0, nil
-	}
-	fetched, err := state.snapshot.Fetch(ctx, []string{c.Name})
-	if err != nil || len(fetched) != 1 {
-		return 0, nil
-	}
-	matchedID, _, err := matchingSkill(ctx, l.store, diskFiles{files: fetched[0].Files, digests: skillfile.Digests(fetched[0].Files)})
-	if err != nil || matchedID == 0 || sourceless[matchedID] != c.Name {
-		return 0, err
-	}
-	return SkillID(matchedID), nil
 }
 
 func previewDiagnostics(diagnostics []discovery.Diagnostic) []PreviewDiagnostic {
@@ -436,7 +431,7 @@ func (l *Library) Fetch(ctx context.Context, id FetchPreviewID, names []string) 
 		return nil, err
 	}
 	defer func() { l.releasePreview(id, state, err == nil) }()
-	skills, err := state.snapshot.Fetch(ctx, names)
+	skills, err := fetchPreviewSkills(ctx, state, names)
 	if err != nil {
 		return nil, err
 	}
@@ -447,6 +442,41 @@ func (l *Library) Fetch(ctx context.Context, id FetchPreviewID, names []string) 
 	ctx, unlock := l.sharedOperation(ctx)
 	defer unlock()
 	return l.fetchAll(ctx, state.source, state.snapshot.Revision(), skills, append(seen, names...))
+}
+
+func fetchPreviewSkills(ctx context.Context, state *previewState, names []string) ([]source.Skill, error) {
+	if len(state.probed) == 0 {
+		return state.snapshot.Fetch(ctx, names)
+	}
+	var missing []string
+	for _, name := range names {
+		if _, ok := state.probed[name]; !ok {
+			missing = append(missing, name)
+		}
+	}
+	byName := make(map[string]source.Skill, len(names))
+	if len(missing) > 0 {
+		fetched, err := state.snapshot.Fetch(ctx, missing)
+		if err != nil {
+			return nil, err
+		}
+		for _, skill := range fetched {
+			byName[skill.Name] = skill
+		}
+	}
+	selected, err := selectCandidates(state.candidates, names)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]source.Skill, 0, len(selected))
+	for _, candidate := range selected {
+		if skill, ok := state.probed[candidate.Name]; ok {
+			result = append(result, skill)
+		} else if skill, ok := byName[candidate.Name]; ok {
+			result = append(result, skill)
+		}
+	}
+	return result, nil
 }
 
 func (l *Library) claimPreview(id FetchPreviewID, names []string) (*previewState, error) {

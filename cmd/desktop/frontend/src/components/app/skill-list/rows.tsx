@@ -12,7 +12,7 @@ import type { Skill, SkillID, UnmanagedSkill } from "@bindings/internal/library"
 import { useT } from "@/lib/i18n";
 import { useSnapshot } from "@/lib/library";
 import { foundSource, useFoundSources } from "@/lib/found-sources";
-import { notTakenOver } from "@/lib/unmanaged";
+import { notTakenOver, unmanagedSkillName } from "@/lib/unmanaged";
 import { scopeReaders } from "@/lib/places";
 import { parseScope, type ScopeKey } from "@/lib/scope";
 import { installedSummary } from "@/lib/installs";
@@ -469,7 +469,7 @@ export function UnmanagedRow({
       </span>
       <div className="flex min-w-0 items-center gap-1.5">
         <span className="unmanaged-name min-w-0 truncate text-body font-semibold">{skill.name}</span>
-        <InvocationNote note={invocationNote(skill.agent_settings, scopeReaders(s, skill.scope), skill.name)} />
+        <InvocationNote note={invocationNote(skill.agent_settings, scopeReaders(s, skill.scope), unmanagedSkillName(skill))} />
       </div>
       <div className={cn("min-w-0", layouts.scope.desc)}>
         <Truncated always={notes.length > 0} tip={[skill.description, ...notes.map((x) => x.text)].filter(Boolean).join("\n")}>

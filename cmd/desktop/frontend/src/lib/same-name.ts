@@ -11,13 +11,13 @@ import {
   type UnmanagedSkill,
 } from "@bindings/internal/library";
 import { messages } from "./i18n";
-import { installedWhere } from "./installs";
+import { folderPresent, installedWhere } from "./installs";
 import { agentShown, mergedAgents, scopeLabel } from "./places";
 import type { Snapshot } from "./library";
 import { shortPath } from "./paths";
 import { agentName, parseScope, placeOf, projectName, scopeKey, type ScopeKey } from "./scope";
 import { sourceLabel } from "./source";
-import { unmanagedIn } from "./unmanaged";
+import { unmanagedIn, unmanagedSkillName } from "./unmanaged";
 
 // ---------- 同一个 Agent 的全局和项目里同名、同一个作用域两个目录里同名 ----------
 
@@ -169,10 +169,10 @@ export function skillSameNameNote(s: Snapshot, skillID: SkillID): Note | undefin
 export function sameNameScopes(s: Snapshot, key: ScopeKey): Scope[] {
   const place = placeOf(parseScope(key));
   const here = unmanagedIn(s, key);
-  const names = new Set(here.map((u) => u.name));
+  const names = new Set(here.map(unmanagedSkillName));
   const folders = new Set(here.map((u) => u.link_target || u.folder));
   const others = s.unmanaged.filter(
-    (u) => scopeKey(u.scope) !== key && placeOf(u.scope) === place && names.has(u.name) && !folders.has(u.link_target || u.folder),
+    (u) => scopeKey(u.scope) !== key && placeOf(u.scope) === place && names.has(unmanagedSkillName(u)) && !folders.has(u.link_target || u.folder),
   );
   if (!others.length) return [];
   return [parseScope(key), ...new Map(others.map((u) => [scopeKey(u.scope), u.scope])).values()];
@@ -199,19 +199,39 @@ export function sameNameCopies(plan: PlannedUnmanagedSkill[], key: ScopeKey): Ma
 // ---------- 库里同名的技能 ----------
 
 // duplicateGlobalNote 是同一个技能同时装在这个项目和全局时的轻提示(与不同技能的「同名冲突」分开)：
-// 仅在项目作用域里、对应 Agent 全局也装着同一个 SkillID 时返回说明，按客户端规则温柔告知重复安装的影响。
-export function duplicateGlobalNote(s: Snapshot, key: ScopeKey, skillID: SkillID): Note | undefined {
+// 仅在项目作用域里、对应 Agent 全局也存在同一个 SkillID(库装且文件夹在磁盘上，或与当前版本一致的未纳管副本)时返回说明，
+// 按客户端规则温柔告知重复安装的影响;关闭显示且只因共用目录被动算出已装的 Agent 不单独提示。
+export function duplicateGlobalNote(s: Snapshot, key: ScopeKey, skillID: SkillID, versionID?: number): Note | undefined {
   const scope = parseScope(key);
   if (!scope.project_id) return undefined;
-  const agents = mergedAgents(s, scope.agent, placeOf(scope));
-  const globals = s.skillScopes.filter((p) => p.skill_id === skillID && !p.scope.project_id && agents.includes(p.scope.agent));
+  const owns = (code: Scope["agent"], place: number) =>
+    s.skillScopes.some((p) => p.scope.agent === code && placeOf(p.scope) === place && !p.shared_only);
+  const agents = mergedAgents(s, scope.agent, placeOf(scope)).filter((code) => {
+    const agent = s.agents.find((a) => a.code === code);
+    return !agent || agentShown(s.agentsShown, agent) || owns(code, 0) || owns(code, scope.project_id!);
+  });
+  const currentVersion = versionID ?? s.skills.find((x) => x.id === skillID)?.version_id;
+  const globals: { agent: Scope["agent"]; folder: string }[] = [
+    ...s.skillScopes
+      .filter((p) => p.skill_id === skillID && !p.scope.project_id && agents.includes(p.scope.agent) && folderPresent(p))
+      .map((p) => ({ agent: p.scope.agent, folder: p.folder })),
+    ...s.unmanaged
+      .filter(
+        (u) =>
+          u.skill_id === skillID &&
+          !u.scope.project_id &&
+          agents.includes(u.scope.agent) &&
+          (!currentVersion || u.version_id === currentVersion),
+      )
+      .map((u) => ({ agent: u.scope.agent, folder: u.folder })),
+  ];
   if (!globals.length) return undefined;
   const m = messages().model;
   const byKnown = new Map<SameNameRule, string[]>();
   for (const g of globals) {
-    const rule = s.agents.find((a) => a.code === g.scope.agent)?.same_name ?? SameNameRule.SameNameUnknown;
+    const rule = s.agents.find((a) => a.code === g.agent)?.same_name ?? SameNameRule.SameNameUnknown;
     const list = byKnown.get(rule) ?? [];
-    if (!list.includes(g.scope.agent)) list.push(g.scope.agent);
+    if (!list.includes(g.agent)) list.push(g.agent);
     byKnown.set(rule, list);
   }
   const known = [...byKnown.entries()].filter(([rule]) => rule !== SameNameRule.SameNameUnknown);

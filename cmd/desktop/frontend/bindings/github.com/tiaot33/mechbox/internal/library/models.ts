@@ -896,7 +896,8 @@ export interface FetchUnmanagedRequest {
 
     /**
      * AdoptInto 不为 0 时表示用户显式把这个同名但内容不同的未纳管文件夹归入库里已有的该技能(补记为该技能装在这个作用域,
-     * 磁盘不改任何字节,之后巡检按实际内容显示为 modified/current,可按需用目录修改更新或重新安装)。不能与 SourceInput / SourceRef 同传。
+     * 磁盘不改任何字节,之后巡检按实际内容显示为 modified/current,可按需用目录修改更新或重新安装)。不能与 SourceInput / SourceRef 同传;
+     * 文件夹里的技能名与目标技能不同、或该作用域已经装着目标技能时返回 FailedPrecondition。
      */
     "adopt_into"?: SkillID;
 }
@@ -906,12 +907,12 @@ export interface FetchUnmanagedRequest {
  */
 export interface FetchUnmanagedResult {
     /**
-     * Skill 是记为装在这个作用域的库里的技能:新入库的技能,或 Matched 时内容一致的那个技能。
+     * Skill 是记为装在这个作用域的库里的技能:新入库的技能,或 Matched 时复用的已有技能。
      */
     "skill": Skill;
 
     /**
-     * Matched 为 true 表示文件夹的内容和库里这个技能的某个版本完全一致:没有新建技能,只给它补记了这一处安装。
+     * Matched 为 true 表示没有新建技能,只给库里这个已有技能补记了这一处安装(文件夹内容与库里某版本完全一致,或经 AdoptInto 显式归入)。
      */
     "matched"?: boolean;
 }
@@ -3048,6 +3049,11 @@ export interface UnmanagedSkill {
      * Name 是文件夹名。
      */
     "name": string;
+
+    /**
+     * SkillName 是 SKILL.md frontmatter 里的 name;与文件夹名 Name 相同或 frontmatter 读不出时为空。
+     */
+    "skill_name"?: string;
 
     /**
      * Description 取自 SKILL.md 的 frontmatter;frontmatter 读不出时为空。

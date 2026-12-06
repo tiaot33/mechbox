@@ -369,3 +369,70 @@ func TestFindSkillSourcesSearchesRanksAndSurfacesErrors(t *testing.T) {
 		t.Fatalf("FindSkillSources(502) error = %v, want SourceUnreachable", err)
 	}
 }
+
+func TestAttachSourceReplaceSameSourceAndDifferentSourceClearsStaleMetadata(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newSourcedSkillFixture(t)
+	redirectGitHubClone(t, f.repo)
+	site := serveSearchedSite(t, f.api)
+	site.put("https://other.example/.well-known/skills/index.json", mustJSON(t, map[string]any{
+		"skills": []map[string]any{{"name": "pdf", "description": "other", "files": []string{"SKILL.md"}}},
+	}))
+	site.put("https://other.example/.well-known/skills/pdf/SKILL.md", []byte(skillDocument("pdf", "from other source")))
+
+	// 从 owner/repo 入库 pdf(带 GitHub commit revision 与 source_state),再在 Claude Code 目录修改并更新进库(形成 base_version_id != NULL)。
+	preview, err := f.lib.PreviewFetch(ctx, library.PreviewFetchRequest{Input: "owner/repo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pdf := fetchSkills(t, f.lib, preview, []string{"pdf"})[0]
+	if pdf.Revision == "" {
+		t.Fatalf("expected non-empty initial GitHub revision")
+	}
+	if err := f.lib.Install(ctx, pdf.ID, f.claude, library.InstallOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(scopeDirectory(t, f.lib, f.claude), "pdf", "SKILL.md"), []byte(skillDocument("pdf", "edited locally")), 0o644)
+	editPlan, err := f.lib.PlanUpdateFromScope(ctx, pdf.ID, f.claude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.lib.Update(ctx, library.UpdateRequest{Plan: editPlan.ID, Skills: []library.SkillID{pdf.ID}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Replace: true 选回当前同一个来源(owner/repo):不报指向自身的 AlreadyExists,正常返回该技能。
+	same, err := f.lib.AttachSource(ctx, library.AttachSourceRequest{SkillID: pdf.ID, SourceInput: "owner/repo", Replace: true})
+	if err != nil {
+		t.Fatalf("AttachSource(same source, Replace=true) error = %v", err)
+	}
+	if same.ID != pdf.ID || same.CollectionID != pdf.CollectionID {
+		t.Fatalf("same = %#v, want same skill & collection", same)
+	}
+
+	// 2. Replace: true 换到内容不同的新来源(https://other.example):旧来源的 revision/source_state/base_version_id 必须清零并置 MaybeEdited。
+	switched, err := f.lib.AttachSource(ctx, library.AttachSourceRequest{SkillID: pdf.ID, SourceInput: "https://other.example", Replace: true})
+	if err != nil {
+		t.Fatalf("AttachSource(other source, Replace=true) error = %v", err)
+	}
+	if switched.Source.Type != library.SourceWellKnown || switched.Revision != "" || !switched.Edited {
+		t.Fatalf("switched = %#v, want well-known source with cleared Revision and Edited = true", switched)
+	}
+	versions, err := f.lib.ListVersions(ctx, pdf.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := versions[len(versions)-1]
+	if current.BasedOn != 0 || !current.MaybeEdited || current.Revision != "" {
+		t.Fatalf("current version after switch = %#v, want BasedOn=0, MaybeEdited=true, Revision=''", current)
+	}
+	// 向新来源检查更新应正常发现有新版本(不会拿旧 GitHub source_state 错判)。
+	checked, err := f.lib.CheckUpdates(ctx, []library.CollectionID{switched.CollectionID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(checked) != 1 || len(checked[0].Skills) != 1 || checked[0].Skills[0].LastUpdateCheck == nil || checked[0].Skills[0].LastUpdateCheck.Status != library.UpdateAvailable {
+		t.Fatalf("CheckUpdates(switched) = %#v, want UpdateAvailable", checked)
+	}
+}

@@ -480,6 +480,38 @@ func TestDistroCommitted(t *testing.T) {
 	}
 }
 
+func TestDistroSyncFolderPreservesIgnoredEntries(t *testing.T) {
+	root := tempDir(t)
+	folder := filepath.Join(root, "my-skill")
+	write(t, filepath.Join(folder, ".git/HEAD"), "ref: refs/heads/main\n", 0o644)
+	write(t, filepath.Join(folder, ".DS_Store"), "finder", 0o644)
+	write(t, filepath.Join(folder, "SKILL.md"), "v1", 0o644)
+	write(t, filepath.Join(folder, "old/stale.txt"), "stale", 0o644)
+
+	files := []skillfile.File{
+		{Path: "SKILL.md", Content: []byte("v2"), Mode: skillfile.ModeRegular},
+		{Path: "scripts/run.sh", Content: []byte("#!/bin/sh\n"), Mode: skillfile.ModeExecutable},
+	}
+	if err := SyncFolder(context.Background(), unc(folder), files); err != nil {
+		t.Fatalf("SyncFolder: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(folder, ".git/HEAD")); err != nil || string(got) != "ref: refs/heads/main\n" {
+		t.Fatalf(".git/HEAD = %q, %v; want preserved", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(folder, ".DS_Store")); err != nil {
+		t.Fatalf(".DS_Store lost: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(folder, "old")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("old dir still present: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(folder, "SKILL.md")); err != nil || string(got) != "v2" {
+		t.Fatalf("SKILL.md = %q, %v; want v2", got, err)
+	}
+	if info, err := os.Stat(filepath.Join(folder, "scripts/run.sh")); err != nil || info.Mode().Perm()&0o111 == 0 {
+		t.Fatalf("scripts/run.sh mode = %v, %v; want executable", info, err)
+	}
+}
+
 func folderErr(ctx context.Context, root string, maxFiles int, maxBytes int64) error {
 	state, err := ReadFolder(ctx, root, maxFiles, maxBytes)
 	if err != nil {

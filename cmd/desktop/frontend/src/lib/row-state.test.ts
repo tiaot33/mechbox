@@ -253,6 +253,22 @@ describe("作用域页一行的状态", () => {
     expect(labels(scopeRow(s, x, here, ["Codex · web"]))).toEqual(["别处有同名的，内容不同"]);
     expect(scopeRow(s, x, here).plain?.text).toBe("在项目仓库里 · 已在库里 · 这一份不是 app 装的");
   });
+
+  it("项目里是与当前版本一致的未自动纳入副本、且全局也装着同一个技能时，给出重复安装轻提示", () => {
+    const x = skill(1, "pdf", undefined, { version_id: 3 });
+    const copy = unmanaged("pdf", at(claude, 1), { skill_id: 1, version_id: 3, in_repository: true });
+    const s = snapshot({ skills: [x], skillScopes: [installed(1, at(claude))], unmanaged: [copy] });
+    expect(scopeRow(s, x, here).alerts).toMatchObject([{ tone: "info", className: "duplicate-global-badge" }]);
+  });
+
+  it("项目里文件夹已缺失时，不误报重复安装轻提示", () => {
+    const x = skill(1, "pdf");
+    const s = snapshot({
+      skills: [x],
+      skillScopes: [installed(1, at(claude)), installed(1, at(claude, 1), { status: SkillScopeStatus.SkillScopeMissing })],
+    });
+    expect(scopeRow(s, x, here).alerts.map((a) => a.className)).not.toContain("duplicate-global-badge");
+  });
 });
 
 describe("未纳管技能一行的状态", () => {
@@ -300,6 +316,9 @@ describe("未纳管技能一行的状态", () => {
     expect(newer.newer).toBe(pdf);
     expect(newer.state.map((x) => x.text)).toEqual(["库里「pdf」的新版"]);
     expect(unmanagedRowState(s, unmanaged("pdf", at(claude))).alerts).toMatchObject([{ tone: "info", label: "库里有同名的", className: "library-twin" }]);
+    expect(unmanagedRowState(s, unmanaged("pdf-local", at(claude), { skill_name: "pdf" })).alerts).toMatchObject([
+      { tone: "info", label: "库里有同名的", className: "library-twin" },
+    ]);
   });
 
   it("作者的新版：更新后照常自动记为装在这里;归项目仓库管、指向 Agent 目录以外的不会自动纳入，说更新后要再入库", () => {

@@ -323,3 +323,225 @@ func TestFetchUnmanagedAdoptsDifferentContentIntoExistingSkill(t *testing.T) {
 		t.Fatalf("InspectSkillScopes(codex) = %#v, %v; want modified", inspected, err)
 	}
 }
+
+func TestFetchUnmanagedAdoptIntoRejectsDifferentNameAndAlreadyInstalledInSameScope(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	setTestHome(t, t.TempDir())
+	lib := openTestLibrary(t)
+	claudeGlobal := library.GlobalScope(library.AgentClaudeCode)
+	codexGlobal := library.GlobalScope(library.AgentCodex)
+
+	writeUnmanagedSkill(t, scopeDirectory(t, lib, claudeGlobal), "review", "original body")
+	first, err := lib.FetchUnmanaged(ctx, library.FetchUnmanagedRequest{Scope: claudeGlobal, Name: "review"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 不同技能名的未纳管文件夹不允许通过 AdoptInto 强行归入。
+	otherFolder := writeUnmanagedSkill(t, scopeDirectory(t, lib, codexGlobal), "other", "different skill")
+	_, err = lib.FetchUnmanaged(ctx, library.FetchUnmanagedRequest{Scope: codexGlobal, Name: "other", AdoptInto: first.Skill.ID})
+	requireErrorDetails(t, err, library.FailedPrecondition, library.ErrorDetails{Path: otherFolder, SkillID: first.Skill.ID, Name: "review"})
+
+	// 同一个目录里已经装着 review,再把同目录下另一份同名异内容的 review-copy 归入 review 时应拒绝,不能静默假成功。
+	copyFolder := filepath.Join(scopeDirectory(t, lib, claudeGlobal), "review-copy")
+	writeFile(t, filepath.Join(copyFolder, "SKILL.md"), []byte("---\nname: review\ndescription: tweaked in same dir\n---\n# review\n"), 0o644)
+
+	unmanaged := listUnmanagedSkills(t, lib)
+	var foundCopy *library.UnmanagedSkill
+	for i := range unmanaged {
+		if unmanaged[i].Folder == copyFolder {
+			foundCopy = &unmanaged[i]
+		}
+	}
+	if foundCopy == nil || foundCopy.SkillName != "review" {
+		t.Fatalf("unmanaged review-copy = %#v, want SkillName = %q", foundCopy, "review")
+	}
+	_, err = lib.FetchUnmanaged(ctx, library.FetchUnmanagedRequest{Scope: claudeGlobal, Name: "review-copy", AdoptInto: first.Skill.ID})
+	requireErrorDetails(t, err, library.FailedPrecondition, library.ErrorDetails{Path: copyFolder, SkillID: first.Skill.ID})
+}
+
+func TestFetchAdoptsSourcelessSkillEvenWhenSourcedDuplicateExists(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	setTestHome(t, t.TempDir())
+	lib := openTestLibrary(t)
+	claudeGlobal := library.GlobalScope(library.AgentClaudeCode)
+
+	// 先入库一个较早的无来源 helper(内容 X)。
+	writeUnmanagedSkill(t, scopeDirectory(t, lib, claudeGlobal), "helper", "shared content")
+	sourceless, err := lib.FetchUnmanaged(ctx, library.FetchUnmanagedRequest{Scope: claudeGlobal, Name: "helper"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 再从来源 A 入库一个较晚的、内容不同的 helper(内容 Y),随后把来源 A 改成内容 X 并更新,
+	// 使得库里同时存在较新版本的有来源 helper(内容 X)和较早版本的无来源 helper(内容 X)。
+	sourceA := t.TempDir()
+	writeUnmanagedSkill(t, sourceA, "helper", "initial from A")
+	previewA, err := lib.PreviewFetch(ctx, library.PreviewFetchRequest{Input: sourceA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourced := fetchSkills(t, lib, previewA, []string{"helper"})[0]
+	writeUnmanagedSkill(t, sourceA, "helper", "shared content")
+	plan, err := lib.PlanUpdate(ctx, sourced.CollectionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lib.Update(ctx, library.UpdateRequest{Plan: plan.ID, Skills: []library.SkillID{sourced.ID}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 从来源 B 预览并入库同内容 X 的 helper:有来源的副本不能遮蔽无来源的 sourceless。
+	sourceB := t.TempDir()
+	writeUnmanagedSkill(t, sourceB, "helper", "shared content")
+	previewB, err := lib.PreviewFetch(ctx, library.PreviewFetchRequest{Input: sourceB})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(previewB.Candidates) != 1 || previewB.Candidates[0].MatchesSkillID != sourceless.Skill.ID {
+		t.Fatalf("previewB candidates = %#v, want MatchesSkillID = %d", previewB.Candidates, sourceless.Skill.ID)
+	}
+	fetched := fetchSkills(t, lib, previewB, []string{"helper"})
+	if fetched[0].ID != sourceless.Skill.ID {
+		t.Fatalf("fetched ID = %d, want sourceless ID %d", fetched[0].ID, sourceless.Skill.ID)
+	}
+	if skills, err := lib.ListSkills(ctx); err != nil || len(skills) != 2 {
+		t.Fatalf("ListSkills() = %d, %v; want 2 skills (no 3rd duplicate)", len(skills), err)
+	}
+}
+
+func TestFetchUnmanagedWithSourceDoesNotAutoMergeEditedVariantIntoSourcelessSkill(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	home := t.TempDir()
+	setTestHome(t, home)
+	repo := writeGitHubRepo(t, map[string]repoFile{
+		"skills/pdf/SKILL.md": {content: []byte(skillDocument("pdf", "v1")), mode: 0o644},
+	})
+	serveGitHubAPI(t, inspectGitHubRepo(t, repo))
+	blockGitHubClone(t)
+	lib := openTestLibrary(t)
+	claudeGlobal := library.GlobalScope(library.AgentClaudeCode)
+	codexGlobal := library.GlobalScope(library.AgentCodex)
+
+	// 先在 Claude Code 全局入库一个无来源的 pdf,内容与远端最新版 v1 一致。
+	writeFile(t, filepath.Join(scopeDirectory(t, lib, claudeGlobal), "pdf", "SKILL.md"), []byte(skillDocument("pdf", "v1")), 0o644)
+	initial, err := lib.FetchUnmanaged(ctx, library.FetchUnmanagedRequest{Scope: claudeGlobal, Name: "pdf"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Codex 全局里是用户基于 v1 改过的版本,npx skills 来源记录记着当初安装的是远端 v1 的树哈希。
+	writeFile(t, filepath.Join(scopeDirectory(t, lib, codexGlobal), "pdf", "SKILL.md"), []byte(skillDocument("pdf", "v1 edited locally")), 0o644)
+	writeSourceRecords(t, filepath.Join(home, ".agents", ".skill-lock.json"), 3, map[string]map[string]string{
+		"pdf": {"source": "owner/repo", "sourceType": "github", "sourceUrl": "https://github.com/owner/repo.git", "ref": "main", "skillFolderHash": gitRevParse(t, repo, "HEAD:skills/pdf")},
+	})
+
+	// 磁盘内容与库里无来源技能不同(req.base != nil):不自动强行合并进已有无来源技能,而是作为带来源的新技能入库并保留两版。
+	fetched, err := lib.FetchUnmanaged(ctx, library.FetchUnmanagedRequest{Scope: codexGlobal, Name: "pdf", SourceInput: "owner/repo", SourceRef: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fetched.Skill.ID == initial.Skill.ID || fetched.Matched {
+		t.Fatalf("fetched = %#v, want new independent skill distinct from sourceless ID %d", fetched, initial.Skill.ID)
+	}
+	if !fetched.Skill.Edited || fetched.Skill.CollectionID == 0 {
+		t.Fatalf("fetched Skill = %#v, want Edited = true with source attached", fetched.Skill)
+	}
+	versions, err := lib.ListVersions(ctx, fetched.Skill.ID)
+	if err != nil || len(versions) != 2 {
+		t.Fatalf("ListVersions(new) = %#v, %v; want 2 versions (base v1 + local edit)", versions, err)
+	}
+	if versions[1].BasedOn != versions[0].ID || versions[1].MaybeEdited {
+		t.Fatalf("edited version = %#v, want BasedOn = %d and MaybeEdited = false", versions[1], versions[0].ID)
+	}
+	// 原 Claude Code 无来源技能保持完好不动(未改版本、未静默改来源)。
+	kept, err := lib.GetSkill(ctx, initial.Skill.ID)
+	if err != nil || kept.CollectionID != 0 || kept.VersionID != initial.Skill.VersionID {
+		t.Fatalf("original sourceless skill = %#v, %v; want untouched", kept, err)
+	}
+	requireScopeStatus(t, lib, initial.Skill.ID, claudeGlobal, library.SkillScopeCurrent)
+	requireScopeStatus(t, lib, fetched.Skill.ID, codexGlobal, library.SkillScopeCurrent)
+}
+
+func TestPreviewFetchMatchesSourcelessSkillAccuratelyForGitHubAndWellKnown(t *testing.T) {
+	t.Parallel()
+	t.Run("github", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		setTestHome(t, t.TempDir())
+		repo := writeGitHubRepo(t, map[string]repoFile{
+			"single-vs-multi/SKILL.md":       {content: []byte(skillDocument("single-vs-multi", "same md")), mode: 0o644},
+			"single-vs-multi/scripts/run.sh": {content: []byte("#!/bin/sh\necho hi\n"), mode: 0o755},
+			"multi/SKILL.md":                 {content: []byte(skillDocument("multi", "multi md")), mode: 0o644},
+			"multi/scripts/run.sh":           {content: []byte("#!/bin/sh\necho ok\n"), mode: 0o755},
+		})
+		serveGitHubAPI(t, inspectGitHubRepo(t, repo))
+		blockGitHubClone(t)
+		lib := openTestLibrary(t)
+		claudeGlobal := library.GlobalScope(library.AgentClaudeCode)
+
+		// 无来源 single-vs-multi 只有 SKILL.md(远端多了一个 scripts/run.sh),不能误标为 MatchesSkillID。
+		writeFile(t, filepath.Join(scopeDirectory(t, lib, claudeGlobal), "single-vs-multi", "SKILL.md"), []byte(skillDocument("single-vs-multi", "same md")), 0o644)
+		if _, err := lib.FetchUnmanaged(ctx, library.FetchUnmanagedRequest{Scope: claudeGlobal, Name: "single-vs-multi"}); err != nil {
+			t.Fatal(err)
+		}
+		// 无来源 multi 与远端多文件完全一致,GitHub 预览应准确标出 MatchesSkillID。
+		writeFile(t, filepath.Join(scopeDirectory(t, lib, claudeGlobal), "multi", "SKILL.md"), []byte(skillDocument("multi", "multi md")), 0o644)
+		writeFile(t, filepath.Join(scopeDirectory(t, lib, claudeGlobal), "multi", "scripts", "run.sh"), []byte("#!/bin/sh\necho ok\n"), 0o755)
+		multi, err := lib.FetchUnmanaged(ctx, library.FetchUnmanagedRequest{Scope: claudeGlobal, Name: "multi"})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ghPreview, err := lib.PreviewFetch(ctx, gitHubRequest())
+		if err != nil {
+			t.Fatal(err)
+		}
+		byName := map[string]library.Candidate{}
+		for _, c := range ghPreview.Candidates {
+			byName[c.Name] = c
+		}
+		if byName["single-vs-multi"].MatchesSkillID != 0 {
+			t.Fatalf("GitHub single-vs-multi MatchesSkillID = %d, want 0 (remote has extra file)", byName["single-vs-multi"].MatchesSkillID)
+		}
+		if byName["multi"].MatchesSkillID != multi.Skill.ID {
+			t.Fatalf("GitHub multi MatchesSkillID = %d, want %d", byName["multi"].MatchesSkillID, multi.Skill.ID)
+		}
+	})
+
+	t.Run("well-known", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		isolateGit(t)
+		setTestHome(t, t.TempDir())
+		site := serveSite(t)
+		legacyIndex(t, site, "https://docs.example", map[string]map[string]string{
+			"wk-skill": {"SKILL.md": skillDocument("wk-skill", "wk body"), "notes.md": "extra"},
+		})
+		lib := openTestLibrary(t)
+		claudeGlobal := library.GlobalScope(library.AgentClaudeCode)
+
+		// 无来源 wk-skill 与 well-known 站点多文件完全一致,well-known 预览应准确标出 MatchesSkillID。
+		writeFile(t, filepath.Join(scopeDirectory(t, lib, claudeGlobal), "wk-skill", "SKILL.md"), []byte(skillDocument("wk-skill", "wk body")), 0o644)
+		writeFile(t, filepath.Join(scopeDirectory(t, lib, claudeGlobal), "wk-skill", "notes.md"), []byte("extra"), 0o644)
+		wk, err := lib.FetchUnmanaged(ctx, library.FetchUnmanagedRequest{Scope: claudeGlobal, Name: "wk-skill"})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		wkPreview, err := lib.PreviewFetch(ctx, library.PreviewFetchRequest{Input: "https://docs.example"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(wkPreview.Candidates) != 1 || wkPreview.Candidates[0].MatchesSkillID != wk.Skill.ID {
+			t.Fatalf("well-known candidates = %#v, want MatchesSkillID = %d", wkPreview.Candidates, wk.Skill.ID)
+		}
+		// 预览探针拉取过的候选会被缓存复用给 Fetch,即使之后远端文件被移除也无需二次下载。
+		site.remove("https://docs.example/.well-known/skills/wk-skill/notes.md")
+		fetched := fetchSkills(t, lib, wkPreview, []string{"wk-skill"})
+		if len(fetched) != 1 || fetched[0].ID != wk.Skill.ID || fetched[0].Source.Type != library.SourceWellKnown {
+			t.Fatalf("fetched well-known = %#v, want reused sourceless skill %d", fetched, wk.Skill.ID)
+		}
+	})
+}

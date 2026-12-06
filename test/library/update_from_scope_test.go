@@ -510,3 +510,173 @@ func TestUpdateFromScopeProtectsModifiedLocalSourceAndRollbackRespectsSubsequent
 		t.Fatalf("rollback overwrote later manual edit: %q, %v", got, err)
 	}
 }
+
+func TestUpdateFromScopeWriteBackAndRollbackPreserveGitRepo(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	home := t.TempDir()
+	setTestHome(t, home)
+	lib := openTestLibrary(t)
+	claude := library.GlobalScope(library.AgentClaudeCode)
+
+	// 独立技能本地 Git 仓库(含 .git 提交历史与被忽略的 .DS_Store)。
+	repoDir := filepath.Join(home, "solo-git-skill")
+	writeFile(t, filepath.Join(repoDir, "SKILL.md"), []byte(skillDocument("solo-git-skill", "v1")), 0o644)
+	writeFile(t, filepath.Join(repoDir, "sub", "old.txt"), []byte("old\n"), 0o644)
+	runGit(t, repoDir, "init", "-q")
+	runGit(t, repoDir, "add", ".")
+	runGit(t, repoDir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+	initialHead := gitRevParse(t, repoDir, "HEAD")
+	writeFile(t, filepath.Join(repoDir, ".DS_Store"), []byte("finder"), 0o644)
+
+	preview, err := lib.PreviewFetch(ctx, library.PreviewFetchRequest{Input: repoDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	skill := fetchSkills(t, lib, preview, []string{"solo-git-skill"})[0]
+	if err := lib.Install(ctx, skill.ID, claude, library.InstallOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 在 Agent 目录修改 SKILL.md、删除 sub/old.txt、新增 scripts/run.sh(可执行),写回来源仓库。
+	claudeFolder := filepath.Join(scopeDirectory(t, lib, claude), "solo-git-skill")
+	writeFile(t, filepath.Join(claudeFolder, "SKILL.md"), []byte(skillDocument("solo-git-skill", "v2 edited")), 0o644)
+	if err := os.RemoveAll(filepath.Join(claudeFolder, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(claudeFolder, "scripts", "run.sh"), []byte("#!/bin/sh\necho ok\n"), 0o755)
+
+	plan, err := lib.PlanUpdateFromScope(ctx, skill.ID, claude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.SourceFolder == nil || plan.SourceFolder.Folder != repoDir || plan.SourceFolder.Status != library.LocalSourceCurrent {
+		t.Fatalf("plan.SourceFolder = %#v, want %q current", plan.SourceFolder, repoDir)
+	}
+	res, err := lib.Update(ctx, library.UpdateRequest{Plan: plan.ID, Skills: []library.SkillID{skill.ID}, WriteBackSource: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.SourceWriteBack == nil || res.SourceWriteBack.Outcome != library.Reinstalled {
+		t.Fatalf("SourceWriteBack = %#v, want reinstalled", res.SourceWriteBack)
+	}
+	// .git 与 .DS_Store 必须完好保留,受管文件同步且旧目录已清理。
+	if head := gitRevParse(t, repoDir, "HEAD"); head != initialHead {
+		t.Fatalf("git HEAD = %q, want preserved %q", head, initialHead)
+	}
+	if _, err := os.Stat(filepath.Join(repoDir, ".DS_Store")); err != nil {
+		t.Fatalf(".DS_Store lost after writeback: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(repoDir, "sub")); !os.IsNotExist(err) {
+		t.Fatalf("obsolete sub dir still exists: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(repoDir, "SKILL.md")); err != nil || string(got) != skillDocument("solo-git-skill", "v2 edited") {
+		t.Fatalf("repo SKILL.md = %q, %v", got, err)
+	}
+
+	// 回滚同样保留 .git 并把受管文件退回 v1。
+	rollback, err := lib.Rollback(ctx, res.Record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rollback.SourceRollback == nil || rollback.SourceRollback.Outcome != library.RollbackReinstalled {
+		t.Fatalf("SourceRollback = %#v, want RollbackReinstalled", rollback.SourceRollback)
+	}
+	if head := gitRevParse(t, repoDir, "HEAD"); head != initialHead {
+		t.Fatalf("git HEAD after rollback = %q, want preserved %q", head, initialHead)
+	}
+	if got, err := os.ReadFile(filepath.Join(repoDir, "sub", "old.txt")); err != nil || string(got) != "old\n" {
+		t.Fatalf("sub/old.txt after rollback = %q, %v; want restored", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(repoDir, "scripts")); !os.IsNotExist(err) {
+		t.Fatalf("scripts dir still exists after rollback: %v", err)
+	}
+}
+
+func TestUpdateFromScopeWriteBackRejectsSymlinkLocalSource(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	setTestHome(t, t.TempDir())
+	lib := openTestLibrary(t)
+	claude := library.GlobalScope(library.AgentClaudeCode)
+
+	skill, sourceFolder := fetchLocalSkill(t, lib, "linked-src", "v1")
+	if err := lib.Install(ctx, skill.ID, claude, library.InstallOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	// 入库之后用户把本地来源目录换成了指向外部真实目录的符号链接。
+	realTarget := t.TempDir()
+	writeFile(t, filepath.Join(realTarget, "SKILL.md"), []byte(skillDocument("linked-src", "v1")), 0o644)
+	if err := os.RemoveAll(sourceFolder); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realTarget, sourceFolder); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(scopeDirectory(t, lib, claude), "linked-src", "SKILL.md"), []byte(skillDocument("linked-src", "v2")), 0o644)
+
+	plan, err := lib.PlanUpdateFromScope(ctx, skill.ID, claude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.SourceFolder == nil || plan.SourceFolder.Status != library.LocalSourceModified {
+		t.Fatalf("plan.SourceFolder = %#v, want modified (never auto-checked for symlink)", plan.SourceFolder)
+	}
+	res, err := lib.Update(ctx, library.UpdateRequest{Plan: plan.ID, Skills: []library.SkillID{skill.ID}, WriteBackSource: true, OverwriteSource: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.SourceWriteBack == nil || res.SourceWriteBack.Outcome != library.ReinstallFailed || res.SourceWriteBack.Error == nil || res.SourceWriteBack.Error.Code != library.FailedPrecondition {
+		t.Fatalf("SourceWriteBack = %#v, want failed with FailedPrecondition", res.SourceWriteBack)
+	}
+	if target, err := os.Readlink(sourceFolder); err != nil || target != realTarget {
+		t.Fatalf("symlink broken: %q, %v", target, err)
+	}
+}
+
+func TestUpdateFromScopeWriteBackSingleSkillRootMissingSkillMD(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	home := t.TempDir()
+	setTestHome(t, home)
+	lib := openTestLibrary(t)
+	claude := library.GlobalScope(library.AgentClaudeCode)
+
+	// 父目录是 HOME,因此单技能目录本身就是来源根目录。
+	soloDir := filepath.Join(home, "solo-root")
+	writeFile(t, filepath.Join(soloDir, "SKILL.md"), []byte(skillDocument("solo-root", "v1")), 0o644)
+	preview, err := lib.PreviewFetch(ctx, library.PreviewFetchRequest{Input: soloDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	skill := fetchSkills(t, lib, preview, []string{"solo-root"})[0]
+	if err := lib.Install(ctx, skill.ID, claude, library.InstallOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 删除根目录里的 SKILL.md(但根目录本身还在),在 Agent 目录修改后计划写回:目标应仍是 soloDir,不能错拼成 soloDir/solo-root。
+	if err := os.Remove(filepath.Join(soloDir, "SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(scopeDirectory(t, lib, claude), "solo-root", "SKILL.md"), []byte(skillDocument("solo-root", "v2")), 0o644)
+	plan, err := lib.PlanUpdateFromScope(ctx, skill.ID, claude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.SourceFolder == nil || plan.SourceFolder.Folder != soloDir || plan.SourceFolder.Status != library.LocalSourceModified {
+		t.Fatalf("plan.SourceFolder = %#v, want %q modified", plan.SourceFolder, soloDir)
+	}
+	res, err := lib.Update(ctx, library.UpdateRequest{Plan: plan.ID, Skills: []library.SkillID{skill.ID}, WriteBackSource: true, OverwriteSource: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.SourceWriteBack == nil || res.SourceWriteBack.Outcome != library.Reinstalled {
+		t.Fatalf("SourceWriteBack = %#v, want reinstalled", res.SourceWriteBack)
+	}
+	if got, err := os.ReadFile(filepath.Join(soloDir, "SKILL.md")); err != nil || string(got) != skillDocument("solo-root", "v2") {
+		t.Fatalf("soloDir/SKILL.md = %q, %v; want restored at root", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(soloDir, "solo-root")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected nested solo-root/solo-root created: %v", err)
+	}
+}

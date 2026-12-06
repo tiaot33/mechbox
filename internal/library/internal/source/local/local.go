@@ -237,6 +237,11 @@ func SkillFolder(ctx context.Context, loc source.Locator, skillName string, maxF
 			return joinPath(root, skill.Path), true, false, nil
 		}
 	}
+	if _, base, ok := split(root); ok && base == skillName && len(skills) == 0 {
+		if _, err := fs.Stat(fsys, skillName); errors.Is(err, fs.ErrNotExist) {
+			return root, false, false, nil
+		}
+	}
 	return joinPath(root, skillName), false, false, nil
 }
 

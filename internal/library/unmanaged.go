@@ -23,6 +23,8 @@ type UnmanagedSkill struct {
 	Directory string `json:"directory"`
 	// Name 是文件夹名。
 	Name string `json:"name"`
+	// SkillName 是 SKILL.md frontmatter 里的 name;与文件夹名 Name 相同或 frontmatter 读不出时为空。
+	SkillName string `json:"skill_name,omitempty"`
 	// Description 取自 SKILL.md 的 frontmatter;frontmatter 读不出时为空。
 	Description string `json:"description,omitempty"`
 	// Folder 是技能文件夹在作用域目录里的路径;文件夹是符号链接时就是链接本身,「在 Finder 中显示」用它。
@@ -244,6 +246,9 @@ func (l *Library) unmanagedSkills(ctx context.Context, only map[Scope]bool) ([]u
 		entry.AgentSettings = agentSettingsOf(found.SkillMD, found.CodexMetadata)
 		if found.SkillMD != nil {
 			if candidate, err := discovery.ParseSkillMD(found.SkillMD, found.Name); err == nil {
+				if candidate.Name != found.Name {
+					entry.SkillName = candidate.Name
+				}
 				entry.Description = candidate.Description
 			} else {
 				entry.Invalid = skillFileProblem(err)
@@ -353,8 +358,8 @@ func (l *Library) recognizeUnmanaged(ctx context.Context, entries []unmanagedEnt
 	return nil
 }
 
-func (l *Library) resolveFolderIdentities(ctx context.Context, folders []scopeFolder, indexes []int, includeLatests bool) ([]recognition, error) {
-	results := make([]recognition, len(folders))
+func (l *Library) resolveFolderIdentities(ctx context.Context, folders []scopeFolder, indexes []int, includeLatests bool) ([]skillIdentity, error) {
+	results := make([]skillIdentity, len(folders))
 	if len(indexes) == 0 {
 		return results, nil
 	}
@@ -400,7 +405,7 @@ func (l *Library) resolveFolderIdentities(ctx context.Context, folders []scopeFo
 		if !state.Exists || state.Err != nil {
 			return nil
 		}
-		found, err := recognize(ctx, l.store, diskOf(state), latests)
+		found, err := resolveSkillIdentity(ctx, l.store, diskOf(state), latests)
 		if err != nil {
 			return err
 		}
@@ -412,7 +417,7 @@ func (l *Library) resolveFolderIdentities(ctx context.Context, folders []scopeFo
 	return results, err
 }
 
-func (u *UnmanagedSkill) recognized(found recognition, sourceless map[int64]string) {
+func (u *UnmanagedSkill) recognized(found skillIdentity, sourceless map[int64]string) {
 	u.SkillID, u.VersionID, u.SourceLatestOf = found.skillID, found.versionID, found.sourceLatestOf
 	if _, ok := sourceless[int64(found.skillID)]; found.skillID != 0 && !ok {
 		u.SourceInput, u.SourceRef = "", ""
@@ -597,9 +602,6 @@ func (l *Library) ListSameNameSkills(ctx context.Context) (skills []SameNameSkil
 	sameNameFolder := func(found scopeFolder) SameNameFolder {
 		return SameNameFolder{Scope: found.target.scope(), Directory: l.displayDirectory(found.target), Folder: found.Path, SkillID: found.skillID}
 	}
-	sameIdentity := func(first, second scopeFolder) bool {
-		return first.identity() != 0 && first.identity() == second.identity()
-	}
 	skills = []SameNameSkill{}
 	for _, key := range order {
 		group := byScope[key]
@@ -607,7 +609,7 @@ func (l *Library) ListSameNameSkills(ctx context.Context) (skills []SameNameSkil
 			first := folders[firstIndex]
 			for _, secondIndex := range group[i+1:] {
 				second := folders[secondIndex]
-				if first.target.relative == second.target.relative || sameIdentity(first, second) {
+				if first.target.relative == second.target.relative || sameSkillIdentity(first, second) {
 					continue
 				}
 				skills = append(skills, SameNameSkill{Kind: SameNameTwoDirectories, Name: key.name, First: sameNameFolder(first), Second: sameNameFolder(second)})
@@ -620,7 +622,7 @@ func (l *Library) ListSameNameSkills(ctx context.Context) (skills []SameNameSkil
 			global := folders[globalIndex]
 			for _, projectIndex := range group {
 				project := folders[projectIndex]
-				if sameIdentity(global, project) {
+				if sameSkillIdentity(global, project) {
 					continue
 				}
 				skills = append(skills, SameNameSkill{Kind: SameNameGlobalAndProject, Name: key.name, First: sameNameFolder(global), Second: sameNameFolder(project)})
@@ -650,22 +652,9 @@ func (l *Library) identifyCurrentScopeFolders(ctx context.Context, folders []sco
 	if err != nil {
 		return err
 	}
-	heads := map[SkillID]VersionID{}
 	for _, index := range indexes {
 		found := recognized[index]
-		if found.skillID == 0 {
-			continue
-		}
-		head, ok := heads[found.skillID]
-		if !ok {
-			_, headID, err := l.store.SkillHead(ctx, int64(found.skillID))
-			if err != nil {
-				return err
-			}
-			head = VersionID(headID)
-			heads[found.skillID] = head
-		}
-		if found.versionID == head {
+		if found.skillID != 0 && found.isCurrent {
 			folders[index].matchedSkillID = found.skillID
 		}
 	}
