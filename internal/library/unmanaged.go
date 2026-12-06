@@ -522,15 +522,6 @@ type SameNameSkill struct {
 	Second SameNameFolder `json:"second"`
 }
 
-// ListSameNameSkills 列出同名的不同技能文件夹,不论是不是库装的:库装的([Library.ListSkillScopes])和未纳管的([Library.ListUnmanagedSkills])
-// 一起比,也就是 Agent 实际能看到的技能。有两种(见 SameNamePairKind):每个已添加的 Agent 的全局和各已登记项目里同名的;
-// 同一个作用域两个技能目录里同名的。无论哪一种,两处认作同一个技能的(同一技能的安装记录,或未纳管文件夹的内容与库里这个技能当前版本完全一致;
-// 经符号链接指到同一个文件夹的只算一处)都不算同名冲突。和另一个技能目录里装着的技能的当前版本内容一致的那一份,和 ListUnmanagedSkills 一样不算。
-// 同名按 SKILL.md 的 frontmatter 里的 name 判断(Agent 按它认技能),frontmatter 读不出或没有合法的 name 时用文件夹名;
-// 技能文件夹的认法与 ListUnmanagedSkills 相同,安装记录在、文件夹不在了的不算。
-// 每一对同名的文件夹各一条:全局里的一个技能和几个项目里的同名时每个项目各一条,同一处有几个文件夹同名时两两各一条。
-// 几个 Agent 读同一个目录时每个 Agent 各列一条。只读:不改库、不改磁盘。Agent 目录不存在、项目不在这台机器上时那里没有结果。
-// 结果按 Kind、Agent、项目 ID、Name、First 的文件夹、Second 的文件夹排序。
 type scopeDiskView struct {
 	folders []scopeFolder
 }
@@ -547,6 +538,15 @@ func (l *Library) scanScopeDiskView(ctx context.Context, only map[Scope]bool) (s
 	return scopeDiskView{folders: withoutMarked(folders, copies)}, nil
 }
 
+// ListSameNameSkills 列出同名的不同技能文件夹,不论是不是库装的:库装的([Library.ListSkillScopes])和未纳管的([Library.ListUnmanagedSkills])
+// 一起比,也就是 Agent 实际能看到的技能。有两种(见 SameNamePairKind):每个已添加的 Agent 的全局和各已登记项目里同名的;
+// 同一个作用域两个技能目录里同名的。无论哪一种,两处认作同一个技能的(同一技能的安装记录,或未纳管文件夹的内容与库里这个技能当前版本完全一致;
+// 经符号链接指到同一个文件夹的只算一处)都不算同名冲突。和另一个技能目录里装着的技能的当前版本内容一致的那一份,和 ListUnmanagedSkills 一样不算。
+// 同名按 SKILL.md 的 frontmatter 里的 name 判断(Agent 按它认技能),frontmatter 读不出或没有合法的 name 时用文件夹名;
+// 技能文件夹的认法与 ListUnmanagedSkills 相同,安装记录在、文件夹不在了的不算。
+// 每一对同名的文件夹各一条:全局里的一个技能和几个项目里的同名时每个项目各一条,同一处有几个文件夹同名时两两各一条。
+// 几个 Agent 读同一个目录时每个 Agent 各列一条。只读:不改库、不改磁盘。Agent 目录不存在、项目不在这台机器上时那里没有结果。
+// 结果按 Kind、Agent、项目 ID、Name、First 的文件夹、Second 的文件夹排序。
 func (l *Library) ListSameNameSkills(ctx context.Context) (skills []SameNameSkill, err error) {
 	ctx, unlock := l.sharedOperation(ctx)
 	defer unlock()
