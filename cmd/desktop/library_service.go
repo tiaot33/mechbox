@@ -41,11 +41,12 @@ func realLibraryPath() (string, error) {
 // LibraryService 是前端调用技能库的 Wails 绑定服务。它持有进程内唯一的 Library 实例，
 // 方法沿用技能库的 ctx 优先、(T, error) 签名，ctx 随前端 promise.cancel() 取消。
 type LibraryService struct {
-	path     string
-	lib      *library.Library
-	settings *settingsStore
-	pushes   *autoPush
-	reads    *sourceReads
+	path       string
+	lib        *library.Library
+	restoreWSL func()
+	settings   *settingsStore
+	pushes     *autoPush
+	reads      *sourceReads
 }
 
 // openLibrary 打开 path 处的技能库：目录不存在则创建，库文件不存在则由 Open 初始化空库。
@@ -56,9 +57,26 @@ func openLibrary(path string) (*library.Library, error) {
 	return openDesktopLibrary(path)
 }
 
+func openServiceLibrary(path string) (*library.Library, func(), error) {
+	restoreWSL, err := configureDevWSL(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	lib, err := openLibrary(path)
+	if err != nil {
+		restoreWSL()
+		return nil, nil, err
+	}
+	return lib, restoreWSL, nil
+}
+
 // ServiceShutdown 在应用退出时关闭技能库。
 func (s *LibraryService) ServiceShutdown() error {
-	return s.lib.Close()
+	err := s.lib.Close()
+	if s.restoreWSL != nil {
+		s.restoreWSL()
+	}
+	return err
 }
 
 // AppInfo 是界面展示用的环境信息。

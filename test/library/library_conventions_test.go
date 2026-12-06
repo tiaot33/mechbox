@@ -2,6 +2,7 @@ package library_test
 
 import (
 	"go/ast"
+	"go/build/constraint"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -80,26 +81,27 @@ func checkDependencyDirection(t *testing.T, root string) {
 	fset := token.NewFileSet()
 	platformtestPkg := modulePath + "/internal/library/platformtest"
 	cmdPrefix := modulePath + "/cmd/"
-	testOnlyExports := map[string]string{
-		modulePath + "/internal/library/internal/wsl":      "Emulate",
-		modulePath + "/internal/library/internal/agentdir": "WithoutModes",
-		modulePath + "/internal/library/internal/proxy":    "Emulate",
+	testOnlyExports := map[string][]string{
+		modulePath + "/internal/library/internal/wsl":      {"Emulate", "EmulateDistros"},
+		modulePath + "/internal/library/internal/agentdir": {"WithoutModes"},
+		modulePath + "/internal/library/internal/proxy":    {"Emulate"},
 	}
 
 	for _, dir := range []string{"internal", "cmd", "test"} {
 		walkGoFiles(t, root, dir, func(relPath, fullPath string) {
 			isTest := strings.HasSuffix(relPath, "_test.go")
 			inPlatformtest := strings.HasPrefix(relPath, "internal/library/platformtest/")
-			mode := parser.ImportsOnly
+			mode := parser.ImportsOnly | parser.ParseComments
 			if !isTest && !inPlatformtest && strings.HasPrefix(relPath, "internal/library/") {
-				mode = 0
+				mode = parser.ParseComments
 			}
 			file, err := parser.ParseFile(fset, fullPath, nil, mode)
 			if err != nil {
 				t.Fatalf("parse %s: %v", relPath, err)
 			}
+			nonProductionCmd := strings.HasPrefix(relPath, "cmd/") && fileExcludesProduction(file)
 
-			aliasToTestOnly := map[string]string{}
+			aliasToTestOnly := map[string][]string{}
 			for _, imp := range file.Imports {
 				pkg, err := strconv.Unquote(imp.Path.Value)
 				if err != nil {
@@ -109,16 +111,16 @@ func checkDependencyDirection(t *testing.T, root string) {
 				if strings.HasPrefix(relPath, "internal/library/") && (pkg == modulePath+"/cmd" || strings.HasPrefix(pkg, cmdPrefix)) {
 					t.Errorf("%s:%d: internal/library 不能依赖应用包 %s (AGENTS.md「依赖方向」)", relPath, line, pkg)
 				}
-				if !isTest && !inPlatformtest && (pkg == platformtestPkg || strings.HasPrefix(pkg, platformtestPkg+"/")) {
-					t.Errorf("%s:%d: 非测试代码不能导入 platformtest (%s)", relPath, line, pkg)
+				if !isTest && !inPlatformtest && !nonProductionCmd && (pkg == platformtestPkg || strings.HasPrefix(pkg, platformtestPkg+"/")) {
+					t.Errorf("%s:%d: 非测试、非 !production 应用代码不能导入 platformtest (%s)", relPath, line, pkg)
 				}
-				if symbol, ok := testOnlyExports[pkg]; ok && !isTest && !inPlatformtest {
+				if symbols, ok := testOnlyExports[pkg]; ok && !isTest && !inPlatformtest {
 					name := pkg[strings.LastIndex(pkg, "/")+1:]
 					if imp.Name != nil {
 						name = imp.Name.Name
 					}
 					if name != "_" && name != "." {
-						aliasToTestOnly[name] = symbol
+						aliasToTestOnly[name] = symbols
 					}
 				}
 			}
@@ -133,14 +135,44 @@ func checkDependencyDirection(t *testing.T, root string) {
 					if !ok {
 						return true
 					}
-					if want, found := aliasToTestOnly[ident.Name]; found && sel.Sel.Name == want {
+					if forbidden, found := aliasToTestOnly[ident.Name]; found && slices.Contains(forbidden, sel.Sel.Name) {
 						line := fset.Position(sel.Pos()).Line
-						t.Errorf("%s:%d: %s.%s 只供 platformtest 调用,非测试业务代码不能调用", relPath, line, ident.Name, want)
+						t.Errorf("%s:%d: %s.%s 只供 platformtest 调用,非测试业务代码不能调用", relPath, line, ident.Name, sel.Sel.Name)
 					}
 					return true
 				})
 			}
 		})
+	}
+}
+
+func fileExcludesProduction(file *ast.File) bool {
+	for _, cg := range file.Comments {
+		if cg.Pos() >= file.Package {
+			break
+		}
+		for _, c := range cg.List {
+			if !constraint.IsGoBuild(c.Text) {
+				continue
+			}
+			expr, err := constraint.Parse(c.Text)
+			return err == nil && excludesProduction(expr)
+		}
+	}
+	return false
+}
+
+func excludesProduction(expr constraint.Expr) bool {
+	switch e := expr.(type) {
+	case *constraint.NotExpr:
+		tag, ok := e.X.(*constraint.TagExpr)
+		return ok && tag.Tag == "production"
+	case *constraint.AndExpr:
+		return excludesProduction(e.X) || excludesProduction(e.Y)
+	case *constraint.OrExpr:
+		return excludesProduction(e.X) && excludesProduction(e.Y)
+	default:
+		return false
 	}
 }
 

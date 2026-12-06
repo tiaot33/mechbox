@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -157,6 +158,57 @@ func TestDistrosSkipsMessagesAndDocker(t *testing.T) {
 	distros, err := Distros(context.Background())
 	if err != nil || len(distros) != 1 || distros[0] != "test" {
 		t.Fatalf("Distros = %v, %v", distros, err)
+	}
+}
+
+func TestEmulateDistrosIsolatesHomesAndUnavailable(t *testing.T) {
+	localShells(t)
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ubuntuHome := filepath.Join(root, "ubuntu")
+	debianHome := filepath.Join(root, "debian")
+	restore := EmulateDistros([]Distro{
+		{Name: "Ubuntu", Home: ubuntuHome},
+		{Name: "Debian", Home: debianHome},
+		{Name: "Broken", Unavailable: true},
+	})
+	defer restore()
+
+	ctx := t.Context()
+	distros, err := Distros(ctx)
+	if err != nil || !slices.Equal(distros, []string{"Ubuntu", "Debian", "Broken"}) {
+		t.Fatalf("Distros = %v, %v", distros, err)
+	}
+	gotUbuntu, err := Home(ctx, "ubuntu")
+	if err != nil || gotUbuntu != Join("ubuntu", ubuntuHome) {
+		t.Fatalf("Home(ubuntu) = %q, %v; want %q", gotUbuntu, err, Join("ubuntu", ubuntuHome))
+	}
+	gotDebian, err := Home(ctx, "Debian")
+	if err != nil || gotDebian != Join("Debian", debianHome) {
+		t.Fatalf("Home(Debian) = %q, %v; want %q", gotDebian, err, Join("Debian", debianHome))
+	}
+	if _, err := Run(ctx, "Ubuntu", `printf hi >"$HOME/marker"`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(ubuntuHome, "marker")); err != nil {
+		t.Fatalf("marker missing in Ubuntu home: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(debianHome, "marker")); !os.IsNotExist(err) {
+		t.Fatalf("Debian home was touched: %v", err)
+	}
+	if _, err := Home(ctx, "Broken"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Home(Broken) = %v; want ErrUnavailable", err)
+	}
+	if _, err := Home(ctx, "Missing"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Home(Missing) = %v; want ErrUnavailable", err)
+	}
+
+	restore()
+	after, err := Distros(ctx)
+	if err != nil || len(after) != 0 {
+		t.Fatalf("Distros after restore = %v, %v; want empty", after, err)
 	}
 }
 

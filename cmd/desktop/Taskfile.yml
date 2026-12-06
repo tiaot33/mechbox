@@ -117,6 +117,7 @@ tasks:
 
   # 用 dev:seed 生成的开发数据以开发模式运行:HOME 与数据库都在 .dev/seed 里，安装也不碰真实的 Agent 目录。
   # Go 的缓存指回原处，免得在临时 HOME 下重新下载依赖。
+  # 在 macOS / Linux 上验证 WSL 界面时可加 MECHBOX_WSL(如 MECHBOX_WSL=Ubuntu,Debian=- wails3 task dev:seeded),模拟主目录落在 .dev/seed/wsl/ 下(见 docs/testing.md)。
   dev:seeded:
     summary: Runs the application in development mode against the development data in .dev/seed
     vars:

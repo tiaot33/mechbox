@@ -76,7 +76,7 @@ var (
 )
 
 func sessionFor(distro string) *session {
-	key := strings.ToLower(distro) + "\x00" + commandKey()
+	key := strings.ToLower(distro) + "\x00" + commandKey(distro)
 	sessionsMu.Lock()
 	defer sessionsMu.Unlock()
 	s := sessions[key]

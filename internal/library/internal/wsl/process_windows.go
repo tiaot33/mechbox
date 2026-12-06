@@ -13,7 +13,7 @@ func shellCommand(distro string) (*exec.Cmd, error) {
 	return cmd, nil
 }
 
-func commandKey() string {
+func commandKey(string) string {
 	return ""
 }
 

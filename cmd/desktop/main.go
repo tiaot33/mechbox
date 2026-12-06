@@ -84,7 +84,7 @@ func run(path string) error {
 		// 两处都在 Run 开始以后，那时 removal 已经建好。
 		PostShutdown: func() { removal.afterShutdown() },
 	})
-	lib, err := openLibrary(path)
+	lib, restoreWSL, err := openServiceLibrary(path)
 	if err != nil {
 		return err
 	}
@@ -111,6 +111,7 @@ func run(path string) error {
 	window := app.Window.NewWithOptions(windowOptions)
 
 	libraryService, appService := newServices(path, lib, app.Event, app.Logger, func() { go app.Quit() })
+	libraryService.restoreWSL = restoreWSL
 	removal = appService.removal
 	appService.attach(app, window, release.New(appVersion(), filepath.Dir(path), app.Updater, library.ProxyFunc(lib), func(next http.RoundTripper) http.RoundTripper {
 		return library.GitHubMirrorTransport(lib, next)

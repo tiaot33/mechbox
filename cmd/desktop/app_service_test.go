@@ -68,12 +68,13 @@ func tempLibrary(t *testing.T) string {
 // newTestServices 在 path 处打开技能库并接好两个绑定服务，还不启动 AppService;测试结束时按 Wails 的顺序关掉。
 func newTestServices(t *testing.T, path string) *testServices {
 	t.Helper()
-	lib, err := openLibrary(path)
+	lib, restoreWSL, err := openServiceLibrary(path)
 	if err != nil {
 		t.Fatalf("openLibrary: %v", err)
 	}
 	s := &testServices{events: &testEvents{}}
 	s.lib, s.app = newServices(path, lib, s.events, slog.New(slog.DiscardHandler), func() { s.quits.Add(1) })
+	s.lib.restoreWSL = restoreWSL
 	t.Cleanup(func() { s.stop(t) })
 	return s
 }

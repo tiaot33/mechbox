@@ -170,6 +170,7 @@ cmd/desktop/
 ├── release.go              Mechbox 新版本给前端的类型与方法(检查、下载、安装在 internal/release)
 ├── menu.go                 Go 这边画的菜单文字(菜单栏图标的菜单、macOS 顶部菜单栏),随界面语言切换
 ├── hosts_*.go              打开技能库:server 模式按 E2E_HOSTS 把请求转到 e2e 的假站点
+├── wsl_*.go                开发模拟 WSL:非生产构建(!production)在 macOS / Linux 上按 MECHBOX_WSL 注入模拟发行版
 ├── internal/
 │   ├── trash/              回收站:Discard 把文件夹移到 macOS 废纸篓、Windows 回收站(IFileOperation,驱动器没有回收站时中止)、WSL 发行版里的回收站(经 wsl.exe 执行)
 │   │                       或 Linux 的 freedesktop 回收站(后两者共用 .trashinfo);server 模式直接删除

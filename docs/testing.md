@@ -98,7 +98,7 @@ WSL 相关的测试不需要 Windows。测试调用 `internal/library/platformte
 
 Windows 本机的目录读不出可执行位，相关的测试也不需要 Windows。测试调用 `platformtest.WithoutFileModes`，本机的目录就像在 Windows 上一样，读出的文件一律是普通文件（见 `test/library/library_modes_test.go`）。
 
-`platformtest` 只给测试导入，应用的代码不导入它；它改的是整个测试进程的设置，测试结束时还原。
+`platformtest` 只给测试与桌面端非生产构建（`!production`）导入，生产构建的应用代码不导入它；它改的是整个进程的设置，结束时还原。
 
 ## 写 Go 测试
 
@@ -367,6 +367,32 @@ Git 不保存的部分由 `run.sh` 现场补上：空目录、zip 文件、Git �
 5. 可选：要把数据恢复到初始状态时，先退出 app，再运行第 1 步。第 1 步会删掉 app 正开着的数据库。
 
 `dev:seeded` 把 `HOME` 换成 `.dev/seed/home`，所以安装不会写进真实的 Agent 目录。代价是 `gh` 的登录和 `~/.ssh` 在这里用不了。要调试真实的 GitHub 来源，改用 `cmd/desktop/README.md` 里的 `dev:test-db`。
+
+### 在 macOS 或 Linux 上模拟 WSL 发行版
+
+桌面端非生产构建（`!production`，含 `wails3 dev` 与 `dev:seeded`）支持在 macOS 和 Linux 上用 `MECHBOX_WSL` 注入模拟的 WSL 发行版，不改代码即可走通真实的后端与前端 WSL 流程；生产构建（`-tags production`）与 Windows 上不读取这个变量。
+
+取值是以逗号分隔的发行版项：
+
+| 写法 | 含义 |
+| --- | --- |
+| `<发行版>` | 可用发行版（本机 `sh` 充当发行版），独立主目录落在数据库同级目录下的 `wsl/<发行版>`（`dev:seeded` 下即 `.dev/seed/wsl/<发行版>`，`wails3 task dev:seed` 重建时一并清空，不碰真实 `HOME` 与 `.dev/seed/home`） |
+| `<发行版>=<目录>` | 可用发行版，指定它的主目录（相对路径按当前目录展开） |
+| `<发行版>=-` | 发行版出现在 `ListWSLDistros` 列表里，但打开时返回不可用（`FailedPrecondition`） |
+
+常用示例（在 `cmd/desktop/` 下运行）：
+
+1. 同时验证发行版下拉列表、切换全局目录确认框、在发行版里读写技能目录，以及切到不可用发行版时的报错提示：
+
+   ```sh
+   MECHBOX_WSL=Ubuntu,Debian=- wails3 task dev:seeded
+   ```
+
+2. 验证启动时已选的 WSL 发行版打不开、回退到本机全局目录的启动弹窗与设置页提示：先用上面的命令在「设置 → 通用 → 全局目录」切到 `WSL · Ubuntu` 并退出，再把 `Ubuntu` 标成不可用重新启动：
+
+   ```sh
+   MECHBOX_WSL=Ubuntu=- wails3 task dev:seeded
+   ```
 
 ### 几个工作区同时开窗口
 
