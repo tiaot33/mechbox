@@ -403,6 +403,10 @@ export const zh = {
     agentRemoved: (name: string) => `已移除 Agent「${name}」，它回到了候选池`,
     twin: (source: string, w: InstalledWhere) => `${source}，${where(w)}`,
     sameNameTwins: (name: string, twins: string[], note: string) => `库里已经有叫「${name}」的技能（${twins.join("；")}）。${note}`,
+    adoptIntoLabel: "与库里同名技能的关系",
+    adoptIntoNew: (name: string) => `作为独立新技能「${name}」入库`,
+    adoptIntoExisting: (name: string, note: string) => `归入库里已有的「${name}」（${note}）`,
+    adoptIntoHint: "磁盘上什么都不改，记为装在这里；内容不同时巡检会显示为被手动改过，之后可按需用这里的修改更新或重新安装。",
     matchedVersion: (name: string, match: string) =>
       name === match ? `「${name}」和库里的一样，已记为装在这里` : `「${name}」和库里的「${match}」一样，已记为装在这里`,
     fetchedTracking: (name: string, source: string) => `已入库「${name}」，跟着 ${source} 检查更新`,
@@ -1373,6 +1377,8 @@ export const zh = {
     installTo: "装到…",
     alreadyTitle: "同一来源的同名技能已在库中；要取新内容请在技能详情里点「更新」",
     already: "已入库",
+    matchesExisting: "接上已有技能",
+    matchesExistingTitle: "库里已有同名、内容完全一致的无来源技能；入库会直接给它接上这个来源，不新建重复技能",
     sameName: "库里已有同名",
     sameNameTitle: (name: string, twins: string[]) =>
       `库里已经有叫「${name}」的技能（${twins.join("；")}）。入库后库里会有两个「${name}」，装到同一个 Agent 时两个同名；默认不勾，确实要就勾上`,

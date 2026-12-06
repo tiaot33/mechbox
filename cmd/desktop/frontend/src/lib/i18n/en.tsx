@@ -439,6 +439,10 @@ export const en = {
     agentRemoved: (name: string) => `Removed Agent “${name}”; it's back among the candidates`,
     twin: (source: string, w: InstalledWhere) => `${source}, ${where(w)}`,
     sameNameTwins: (name: string, twins: string[], note: string) => `The Library already has a skill named “${name}” (${twins.join("; ")}). ${note}`,
+    adoptIntoLabel: "Relationship to existing same-name skill",
+    adoptIntoNew: (name: string) => `Fetch as a separate new “${name}” skill`,
+    adoptIntoExisting: (name: string, note: string) => `Adopt into existing “${name}” (${note})`,
+    adoptIntoHint: "Nothing on disk changes—it is recorded as installed here. If the files differ, inspection marks it as edited so you can update from here or reinstall.",
     matchedVersion: (name: string, match: string) =>
       name === match ? `“${name}” matches the Library; recorded as installed here` : `“${name}” matches “${match}” in the Library; recorded as installed here`,
     fetchedTracking: (name: string, source: string) => `Fetched “${name}”; it follows ${source} for update checks`,
@@ -1446,6 +1450,8 @@ export const en = {
     installTo: "Install to…",
     alreadyTitle: "A skill with the same name from the same Source is already in the Library; to get new content, click “Update” in the skill's details",
     already: "Fetched",
+    matchesExisting: "Links existing skill",
+    matchesExistingTitle: "An identical sourceless skill with this name is already in the Library; fetching attaches this Source to it instead of creating a duplicate",
     sameName: "Same name in Library",
     sameNameTitle: (name: string, twins: string[]) =>
       `The Library already has a skill named “${name}” (${twins.join("; ")}). Fetching this one adds a second “${name}”, and installing both for the same Agent gives it two skills with that name. Unchecked by default; check it if you do want it`,

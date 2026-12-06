@@ -16,9 +16,9 @@ export function toggleCandidates(selected: ReadonlySet<string>, members: Candida
   return next;
 }
 
-// libraryTwins 是候选 c 在库里的同名技能(别的来源，或没有来源):入库后库里会多出一个同名的。已入库的候选、库还没读到时都没有。
+// libraryTwins 是候选 c 在库里的同名技能(别的来源，或没有来源):入库后库里会多出一个同名的。已入库的候选、会直接接上来源的已有无来源技能、库还没读到时都不算。
 export function libraryTwins(s: Snapshot | undefined, c: Candidate): Skill[] {
-  return c.fetched || !s ? [] : sameNameInLibrary(s, { id: 0, name: c.name });
+  return c.fetched || !s ? [] : sameNameInLibrary(s, { id: 0, name: c.name }).filter((x) => x.id !== c.matches_skill_id);
 }
 
 // unpickedMentions 是勾上的候选 c 提到了、同一份预览里没勾也还没入库的候选的名字(行里写出它们，点一下一起勾上;技能库只按 SKILL.md、按规则认出)。

@@ -99,6 +99,8 @@ type FetchPreview struct {
 // Candidate 是入库预览中可挑选入库的候选;skills.sh 审计不随候选返回,见 GetCandidateAudit。
 type Candidate struct {
 	Fetched SkillID `json:"fetched,omitzero"` // 同一来源同名的库内技能 ID;入库预览时查询,零值表示未入库
+	// MatchesSkillID 不为 0 时表示库里已有同名、内容完全一致的无来源技能:入库时不会新建重复技能,而是直接给这个技能接上当前来源。
+	MatchesSkillID SkillID `json:"matches_skill_id,omitzero"`
 	// New 为 true 表示这是来源里的新技能:库里已有这个来源的集合,而这个技能是用户上次从这个来源入库之后才出现的,
 	// 用户也没对它点过「不感兴趣」。新出现的技能默认勾上由界面决定。
 	New         bool   `json:"new,omitzero"`
@@ -338,14 +340,65 @@ func (l *Library) listCandidates(ctx context.Context, state *previewState) ([]Ca
 	if err != nil {
 		return nil, err
 	}
+	sourceless, err := l.store.SourcelessSkills(ctx)
+	if err != nil {
+		return nil, err
+	}
+	sourcelessNames := map[string]bool{}
+	for _, name := range sourceless {
+		sourcelessNames[name] = true
+	}
 	candidates := make([]Candidate, len(state.candidates))
 	mentions := candidateMentions(state.candidates)
 	for i, c := range state.candidates {
 		fetched := known.Fetched[c.Name]
 		isNew := len(known.Fetched) > 0 && fetched == 0 && !known.Seen[c.Name]
-		candidates[i] = Candidate{Fetched: SkillID(fetched), New: isNew, PluginName: c.PluginName, Name: c.Name, Description: c.Description, Path: c.Path, Mentions: mentions[i], AgentSettings: agentSettingsOf(c.SkillMD, c.CodexMetadata)}
+		var matchesSkill SkillID
+		if fetched == 0 && sourcelessNames[c.Name] {
+			if matched, err := l.matchSourcelessCandidate(ctx, state, c, sourceless); err != nil {
+				return nil, err
+			} else {
+				matchesSkill = matched
+			}
+		}
+		candidates[i] = Candidate{Fetched: SkillID(fetched), MatchesSkillID: matchesSkill, New: isNew, PluginName: c.PluginName, Name: c.Name, Description: c.Description, Path: c.Path, Mentions: mentions[i], AgentSettings: agentSettingsOf(c.SkillMD, c.CodexMetadata)}
 	}
 	return candidates, nil
+}
+
+func (l *Library) matchSourcelessCandidate(ctx context.Context, state *previewState, c discovery.Candidate, sourceless map[int64]string) (SkillID, error) {
+	if len(c.SkillMD) == 0 {
+		return 0, nil
+	}
+	matches, err := l.store.VersionsWithFile(ctx, "SKILL.md", skillfile.Fingerprint(c.SkillMD))
+	if err != nil {
+		return 0, err
+	}
+	hasCandidate := false
+	for _, match := range matches {
+		if sourceless[match.SkillID] == c.Name {
+			hasCandidate = true
+			digests, err := l.store.VersionDigests(ctx, match.VersionID)
+			if err != nil {
+				return 0, err
+			}
+			if len(digests) == 1 && state.source.Type == string(SourceGitHub) {
+				return SkillID(match.SkillID), nil
+			}
+		}
+	}
+	if !hasCandidate || state.source.Type == string(SourceGitHub) || state.source.Type == string(SourceWellKnown) {
+		return 0, nil
+	}
+	fetched, err := state.snapshot.Fetch(ctx, []string{c.Name})
+	if err != nil || len(fetched) != 1 {
+		return 0, nil
+	}
+	matchedID, _, err := matchingSkill(ctx, l.store, diskFiles{files: fetched[0].Files, digests: skillfile.Digests(fetched[0].Files)})
+	if err != nil || matchedID == 0 || sourceless[matchedID] != c.Name {
+		return 0, err
+	}
+	return SkillID(matchedID), nil
 }
 
 func previewDiagnostics(diagnostics []discovery.Diagnostic) []PreviewDiagnostic {
@@ -591,53 +644,34 @@ func (l *Library) fetchAll(ctx context.Context, record store.Source, revision st
 			if skill.Name == "" {
 				return fmt.Errorf("fetch skill: name is required")
 			}
-			disk := diskFiles{files: skill.Files, digests: skillfile.Digests(skill.Files)}
-			matchedID, matchedVersionID, err := matchingSkill(ctx, tx, disk)
-			if err != nil {
-				return err
-			}
-			if matchedID != 0 {
-				existing, err := tx.GetSkill(ctx, matchedID)
-				if err != nil {
-					return err
-				}
-				if existing.Source.ID == 0 && existing.Name == skill.Name {
-					if err := tx.AttachSource(ctx, matchedID, sourceID); err != nil {
-						return err
-					}
-					if matchedVersionID == existing.VersionID {
-						if err := tx.MarkSourceVersion(ctx, matchedID, string(skill.State), revision); err != nil {
-							return err
-						}
-					} else if current, err := tx.GetCurrent(ctx, matchedID); err != nil {
-						return err
-					} else if current.Base == 0 {
-						if err := tx.MarkMaybeEdited(ctx, matchedID); err != nil {
-							return err
-						}
-					}
-					updated, err := tx.GetSkill(ctx, matchedID)
-					if err != nil {
-						return err
-					}
-					attached, err := l.skillOf(updated)
-					if err != nil {
-						return err
-					}
-					fetched = append(fetched, attached)
-					continue
-				}
-			}
 			description := skill.Description
 			if description == "" {
 				description = skillDescription(skill.Files)
 			}
 			createdAt := clockNow()
-			skillID, versionID, err := tx.InsertSkill(ctx, sourceID, skill.Name, store.NewVersion{Description: description, Files: skill.Files, State: string(skill.State), Revision: revision, CreatedAt: createdAt})
+			ingested, err := ingestSkill(ctx, tx, ingestRequest{
+				sourceID: sourceID,
+				name:     skill.Name,
+				version:  store.NewVersion{Description: description, Files: skill.Files, State: string(skill.State), Revision: revision, CreatedAt: createdAt},
+				revision: revision,
+				state:    string(skill.State),
+			})
 			if err != nil {
 				return err
 			}
-			fetched = append(fetched, Skill{ID: SkillID(skillID), Name: skill.Name, Description: description, CollectionID: CollectionID(sourceID), Source: src, VersionID: VersionID(versionID), Revision: revision, FetchedAt: createdAt, AgentSettings: parseFileSettings(skill.Files).public()})
+			if ingested.adopted {
+				updated, err := tx.GetSkill(ctx, ingested.skillID)
+				if err != nil {
+					return err
+				}
+				attached, err := l.skillOf(updated)
+				if err != nil {
+					return err
+				}
+				fetched = append(fetched, attached)
+				continue
+			}
+			fetched = append(fetched, Skill{ID: SkillID(ingested.skillID), Name: skill.Name, Description: description, CollectionID: CollectionID(sourceID), Source: src, VersionID: VersionID(ingested.versionID), Revision: revision, FetchedAt: createdAt, AgentSettings: parseFileSettings(skill.Files).public()})
 		}
 		return nil
 	})

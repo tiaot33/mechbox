@@ -509,9 +509,13 @@ describe("照着另一个 Agent 装", () => {
 describe("defaultCandidates", () => {
   const c = (name: string, extra: Partial<Candidate> = {}) => ({ name, description: "", path: name, ...extra }) as Candidate;
 
-  it("库里已有同名技能的候选不默认勾，用户看到提醒自己勾上", () => {
-    const picked = defaultCandidates([c("internal-comms"), c("pdf"), c("docx", { fetched: 3 })], new Set(["internal-comms", "docx"]), false);
-    expect([...picked]).toEqual(["pdf"]);
+  it("库里已有同名技能的候选不默认勾，但能直接接上无来源技能的候选(matches_skill_id)照常默认勾上", () => {
+    const picked = defaultCandidates(
+      [c("internal-comms"), c("pdf"), c("helper", { matches_skill_id: 9 }), c("docx", { fetched: 3 })],
+      new Set(["internal-comms", "helper", "docx"]),
+      false,
+    );
+    expect([...picked]).toEqual(["pdf", "helper"]);
   });
 
   it("从新技能提示进来时只勾新技能，库里同名的照样不勾", () => {

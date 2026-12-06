@@ -29,6 +29,9 @@ type FetchUnmanagedRequest struct {
 	SourceInput string `json:"source_input,omitempty"`
 	// SourceRef 是来源的分支或 tag,同 PreviewFetchRequest.Ref,只对 Git 类来源有意义;预填 UnmanagedSkill.SourceRef。
 	SourceRef string `json:"source_ref,omitempty"`
+	// AdoptInto 不为 0 时表示用户显式把这个同名但内容不同的未纳管文件夹归入库里已有的该技能(补记为该技能装在这个作用域,
+	// 磁盘不改任何字节,之后巡检按实际内容显示为 modified/current,可按需用目录修改更新或重新安装)。不能与 SourceInput / SourceRef 同传。
+	AdoptInto SkillID `json:"adopt_into,omitzero"`
 }
 
 // FetchUnmanagedResult 是从作用域入库的结果。
@@ -93,10 +96,21 @@ func (l *Library) FetchUnmanaged(ctx context.Context, req FetchUnmanagedRequest)
 		return FetchUnmanagedResult{}, argumentError(operation, "name", "invalid skill folder name")
 	}
 	input := strings.TrimSpace(req.SourceInput)
+	if req.AdoptInto < 0 {
+		return FetchUnmanagedResult{}, argumentError(operation, "adopt_into", "skill ID must be positive")
+	}
+	if req.AdoptInto != 0 && (input != "" || req.SourceRef != "") {
+		return FetchUnmanagedResult{}, argumentError(operation, "adopt_into", "adopt_into cannot be combined with a source")
+	}
 	if input == "" && req.SourceRef != "" {
 		return FetchUnmanagedResult{}, argumentError(operation, "source_ref", "a ref needs a source input")
 	}
 	requested := []FolderInScope{{Scope: req.Scope, Directory: req.Directory, Name: req.Name}}
+	if req.AdoptInto != 0 {
+		ctx, unlock := l.exclusiveOperation(ctx)
+		defer unlock()
+		return l.adoptIntoSkill(ctx, operation, requested, req.AdoptInto)
+	}
 	if input == "" {
 		ctx, unlock := l.exclusiveOperation(ctx)
 		defer unlock()
@@ -264,6 +278,28 @@ func (l *Library) withSameFolders(ctx context.Context, operation string, folders
 	return result, nil
 }
 
+func (l *Library) adoptIntoSkill(ctx context.Context, operation string, requested []FolderInScope, targetID SkillID) (FetchUnmanagedResult, error) {
+	if _, err := l.store.GetSkill(ctx, int64(targetID)); err != nil {
+		return FetchUnmanagedResult{}, err
+	}
+	folders := make([]unmanagedFolder, 0, len(requested))
+	for _, each := range requested {
+		folder, err := l.unmanagedFolder(ctx, operation, each)
+		if err != nil {
+			return FetchUnmanagedResult{}, err
+		}
+		place, err := l.installedAt(ctx, targetID, folder.target)
+		if err != nil {
+			return FetchUnmanagedResult{}, err
+		}
+		if place.installed() && place.target.relative != folder.target.relative {
+			return FetchUnmanagedResult{}, preconditionError(operation, "the agent already has this skill in another directory", ErrorDetails{Path: folder.path, SkillID: targetID})
+		}
+		folders = append(folders, folder)
+	}
+	return l.fetchWithoutSource(ctx, folders, int64(targetID))
+}
+
 func (l *Library) fetchWithoutSource(ctx context.Context, folders []unmanagedFolder, matched int64) (FetchUnmanagedResult, error) {
 	folders, err := l.withSameFolders(ctx, "fetch unmanaged skill", folders)
 	if err != nil {
@@ -275,11 +311,14 @@ func (l *Library) fetchWithoutSource(ctx context.Context, folders []unmanagedFol
 		now := clockNow()
 		id := matched
 		if id == 0 {
-			inserted, _, err := tx.InsertSkill(ctx, 0, folder.parsed.Name, store.NewVersion{Description: folder.parsed.Description, Files: disk.files, CreatedAt: now})
+			ingested, err := ingestSkill(ctx, tx, ingestRequest{
+				name:    folder.parsed.Name,
+				version: store.NewVersion{Description: folder.parsed.Description, Files: disk.files, CreatedAt: now},
+			})
 			if err != nil {
 				return err
 			}
-			id = inserted
+			id = ingested.skillID
 		}
 		if err := recordFetchedFolders(ctx, tx, id, folders, now); err != nil {
 			return err
@@ -382,27 +421,33 @@ func (l *Library) fetchWithSource(ctx context.Context, operation string, folders
 		if err != nil {
 			return err
 		}
-		var id int64
+		var base *store.NewVersion
 		version := store.NewVersion{Description: folder.parsed.Description, Files: files, CreatedAt: now}
+		state := ""
+		revision := ""
 		switch {
 		case skillfile.SameContentFiles(files, sourced.skill.Files):
 			version.Files, version.State, version.Revision = sourced.skill.Files, string(sourced.skill.State), sourced.revision
+			state, revision = string(sourced.skill.State), sourced.revision
 		case editedLatest && !untouched:
-			base := store.NewVersion{Description: sourced.skill.Description, Files: sourced.skill.Files, State: string(sourced.skill.State), Revision: sourced.revision, CreatedAt: now}
-			if id, version.Base, err = tx.InsertSkill(ctx, sourceID, name, base); err != nil {
-				return err
-			}
+			base = &store.NewVersion{Description: sourced.skill.Description, Files: sourced.skill.Files, State: string(sourced.skill.State), Revision: sourced.revision, CreatedAt: now}
 			version.Revision = sourced.revision
+			state, revision = string(sourced.skill.State), sourced.revision
 		default:
 			version.MaybeEdited = !untouched
 		}
-		if id == 0 {
-			if id, _, err = tx.InsertSkill(ctx, sourceID, name, version); err != nil {
-				return err
-			}
-		} else if _, err = tx.AddVersion(ctx, id, version); err != nil {
+		ingested, err := ingestSkill(ctx, tx, ingestRequest{
+			sourceID: sourceID,
+			name:     name,
+			base:     base,
+			version:  version,
+			revision: revision,
+			state:    state,
+		})
+		if err != nil {
 			return err
 		}
+		id := ingested.skillID
 		if err := recordFetchedFolders(ctx, tx, id, folders, now); err != nil {
 			return err
 		}

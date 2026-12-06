@@ -135,6 +135,10 @@ export function FetchReview({ preview, onlyNew = false, onClose, onBack }: Fetch
           <b className="shrink-0 font-semibold whitespace-nowrap">{c.name}</b>
           {c.fetched ? (
             <Badge title={t.alreadyTitle}>{t.already}</Badge>
+          ) : c.matches_skill_id ? (
+            <Badge tone="info" className="candidate-matches-skill shrink-0" title={t.matchesExistingTitle}>
+              {t.matchesExisting}
+            </Badge>
           ) : c.new ? (
             <Badge tone="info" title={t.newTitle}>
               {t.new}

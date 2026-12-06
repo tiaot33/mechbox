@@ -1,7 +1,7 @@
 // 逐个入库一个未纳管技能：确认认出的来源(可改链接或清空),入库不动磁盘上的文件夹。
 import { useState } from "react";
 import { LibraryService } from "@bindings/cmd/desktop";
-import type { FetchUnmanagedResult, UnmanagedSkill } from "@bindings/internal/library";
+import type { FetchUnmanagedResult, Skill, SkillID, UnmanagedSkill } from "@bindings/internal/library";
 import { unmanagedSourceError } from "@/lib/errors";
 import { messages, useT } from "@/lib/i18n";
 import { currentSnapshot, type LibraryError } from "@/lib/library";
@@ -18,6 +18,7 @@ import { chooseAndInstall } from "@/features/install/install-to";
 import { Button } from "@/components/ui/button";
 import { Field, Hint } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { NativeSelect } from "@/components/ui/native-select";
 import { Notice } from "@/components/ui/notice";
 
 // fetchUnmanaged 把作用域里一个不是库装的技能(未纳管技能)入库:磁盘上什么都不改，文件夹从此由 app 管。
@@ -37,8 +38,9 @@ export async function fetchUnmanaged(skill: UnmanagedSkill) {
       ? t.fetchIdentical(library.name, from!, place)
       : t.fetchIdenticalOld(library.name, from!, place)
     : undefined;
-  // 库里已有同名的技能时确认里说出来：内容不同不合并，入库后会有两个同名的。
-  const twins = library ? [] : sameNameInLibrary(s, { id: 0, name: skill.name }).map((x) => twinNote(s, x));
+  // 库里已有同名的技能时确认里说出来：可以作为新技能并存，也可以显式归入其中一个已有技能。
+  const twinSkills = library ? [] : sameNameInLibrary(s, { id: 0, name: skill.name });
+  const twins = twinSkills.map((x) => ({ skill: x, note: twinNote(s, x) }));
   const outside = skill.link_outside && skill.link_target ? outsideLinkNote(shortPath(s, skill.link_target)) : undefined;
   // 别的作用域里是同一个文件夹(这里链过去，或那里链过来，见 UnmanagedSkill.same_folder)的，库一起记为装在那里：确认时说出来。
   const companions = placeNames(s, skill.same_folder ?? []);
@@ -68,7 +70,7 @@ function FetchUnmanagedDialog({
 }: {
   handOver: string; // 开头那句：交给 app 管，文件夹原样不动(写出是哪个文件夹)
   skill: UnmanagedSkill;
-  twins: string[];
+  twins: { skill: Skill; note: string }[];
   same?: string; // 和库里某个技能一模一样时的说明：不问来源
 
   outside?: string; // 指向 Agent 目录以外的符号链接时的说明
@@ -82,8 +84,9 @@ function FetchUnmanagedDialog({
   const found = foundSource(foundSources, skill);
   const searching = isSearchingSource(skill);
   const [edited, setLink] = useState<string>();
-  // 和库里某个技能一样的不问来源，也不带来源：入库只补记安装。
-  const link = same ? "" : (edited ?? skill.source_input ?? found ?? "");
+  const [adoptInto, setAdoptInto] = useState<SkillID>(0);
+  // 和库里某个技能一样、或显式选择归入已有技能时不问来源，也不带来源：入库只补记安装。
+  const link = same || adoptInto ? "" : (edited ?? skill.source_input ?? found ?? "");
   const [error, setError] = useState<LibraryError>();
   const [busy, setBusy] = useState(false);
   const input = link.trim();
@@ -94,7 +97,15 @@ function FetchUnmanagedDialog({
     setBusy(true);
     setError(undefined);
     const r = await ui.run(
-      () => LibraryService.FetchUnmanaged({ scope: skill.scope, directory: skill.directory, name: skill.name, source_input: input || undefined, source_ref: ref }),
+      () =>
+        LibraryService.FetchUnmanaged({
+          scope: skill.scope,
+          directory: skill.directory,
+          name: skill.name,
+          source_input: adoptInto ? undefined : input || undefined,
+          source_ref: adoptInto ? undefined : ref,
+          adopt_into: adoptInto || undefined,
+        }),
       { onError: (err) => (setError(err), true) },
     );
     setBusy(false);
@@ -124,11 +135,34 @@ function FetchUnmanagedDialog({
         </Notice>
       )}
       {twins.length > 0 && (
-        <Notice alert className="unmanaged-same-name">
-          {t.actions.sameNameTwins(skill.name, twins, sameNameFetchNote(skill.name, !!input))}
-        </Notice>
+        <>
+          {!adoptInto && (
+            <Notice alert className="unmanaged-same-name">
+              {t.actions.sameNameTwins(
+                skill.name,
+                twins.map((x) => x.note),
+                sameNameFetchNote(skill.name, !!input),
+              )}
+            </Notice>
+          )}
+          <Field label={t.actions.adoptIntoLabel}>
+            <NativeSelect
+              className="unmanaged-adopt-into"
+              value={adoptInto ? String(adoptInto) : ""}
+              onChange={(e) => setAdoptInto(Number(e.target.value) || 0)}
+            >
+              <option value="">{t.actions.adoptIntoNew(skill.name)}</option>
+              {twins.map((x) => (
+                <option key={x.skill.id} value={x.skill.id}>
+                  {t.actions.adoptIntoExisting(x.skill.name, x.note)}
+                </option>
+              ))}
+            </NativeSelect>
+          </Field>
+          {adoptInto !== 0 && <Hint className="unmanaged-adopt-hint">{t.actions.adoptIntoHint}</Hint>}
+        </>
       )}
-      {!same && (
+      {!same && !adoptInto && (
         <>
           <Field label={t.actions.sourceLink}>
             <Input

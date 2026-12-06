@@ -315,6 +315,11 @@ export interface Candidate {
     "fetched"?: SkillID;
 
     /**
+     * MatchesSkillID 不为 0 时表示库里已有同名、内容完全一致的无来源技能:入库时不会新建重复技能,而是直接给这个技能接上当前来源。
+     */
+    "matches_skill_id"?: SkillID;
+
+    /**
      * New 为 true 表示这是来源里的新技能:库里已有这个来源的集合,而这个技能是用户上次从这个来源入库之后才出现的,
      * 用户也没对它点过「不感兴趣」。新出现的技能默认勾上由界面决定。
      */
@@ -882,6 +887,12 @@ export interface FetchUnmanagedRequest {
      * SourceRef 是来源的分支或 tag,同 PreviewFetchRequest.Ref,只对 Git 类来源有意义;预填 UnmanagedSkill.SourceRef。
      */
     "source_ref"?: string;
+
+    /**
+     * AdoptInto 不为 0 时表示用户显式把这个同名但内容不同的未纳管文件夹归入库里已有的该技能(补记为该技能装在这个作用域,
+     * 磁盘不改任何字节,之后巡检按实际内容显示为 modified/current,可按需用目录修改更新或重新安装)。不能与 SourceInput / SourceRef 同传。
+     */
+    "adopt_into"?: SkillID;
 }
 
 /**

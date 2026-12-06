@@ -255,6 +255,9 @@ func TestFetchRecognizesIdenticalSourcelessSkillInsteadOfCreatingDuplicate(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(preview.Candidates) != 1 || preview.Candidates[0].MatchesSkillID != initial.Skill.ID {
+		t.Fatalf("preview candidates = %#v, want MatchesSkillID = %d", preview.Candidates, initial.Skill.ID)
+	}
 	fetched, err := lib.Fetch(ctx, preview.ID, []string{"helper"})
 	if err != nil {
 		t.Fatal(err)
@@ -281,5 +284,42 @@ func TestFetchRecognizesIdenticalSourcelessSkillInsteadOfCreatingDuplicate(t *te
 	}
 	if len(scopes) != 1 || scopes[0].Scope != claudeGlobal {
 		t.Fatalf("ListSkillScopes() = %+v, want preserved global install", scopes)
+	}
+}
+
+func TestFetchUnmanagedAdoptsDifferentContentIntoExistingSkill(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	setTestHome(t, t.TempDir())
+	lib := openTestLibrary(t)
+	claudeGlobal := library.GlobalScope(library.AgentClaudeCode)
+	codexGlobal := library.GlobalScope(library.AgentCodex)
+
+	// 先在 Claude Code 全局入库一个无来源的 review。
+	writeUnmanagedSkill(t, scopeDirectory(t, lib, claudeGlobal), "review", "original body")
+	first, err := lib.FetchUnmanaged(ctx, library.FetchUnmanagedRequest{Scope: claudeGlobal, Name: "review"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Codex 全局里有一份同名但内容改过的 review,用户显式选择归入已有技能。
+	codexFolder := writeUnmanagedSkill(t, scopeDirectory(t, lib, codexGlobal), "review", "tweaked body")
+	adopted, err := lib.FetchUnmanaged(ctx, library.FetchUnmanagedRequest{Scope: codexGlobal, Name: "review", AdoptInto: first.Skill.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !adopted.Matched || adopted.Skill.ID != first.Skill.ID {
+		t.Fatalf("adopted = %#v, want matched skill %d", adopted, first.Skill.ID)
+	}
+	// 磁盘不改字节,库里只有一个技能,巡检 Codex 那一处为 modified。
+	if got, err := os.ReadFile(filepath.Join(codexFolder, "SKILL.md")); err != nil || string(got) != "---\nname: review\ndescription: tweaked body\n---\n# review\n" {
+		t.Fatalf("codex SKILL.md changed = %q, %v", got, err)
+	}
+	skills, err := lib.ListSkills(ctx)
+	if err != nil || len(skills) != 1 {
+		t.Fatalf("ListSkills() = %d, %v; want 1 skill", len(skills), err)
+	}
+	inspected, err := lib.InspectSkillScopes(ctx, library.SkillScopeFilter{SkillID: first.Skill.ID, Scope: &codexGlobal})
+	if err != nil || len(inspected) != 1 || inspected[0].Status != library.SkillScopeModified {
+		t.Fatalf("InspectSkillScopes(codex) = %#v, %v; want modified", inspected, err)
 	}
 }
