@@ -14,11 +14,11 @@ import { Field, Hint } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Notice } from "@/components/ui/notice";
 
-export function openFindSource(skill: Skill): void {
-  void ui.open<void>((close) => <FindSourceDialog skill={skill} close={() => close()} />);
+export function openFindSource(skill: Skill, replace = false): void {
+  void ui.open<void>((close) => <FindSourceDialog skill={skill} replace={replace} close={() => close()} />);
 }
 
-function FindSourceDialog({ skill, close }: { skill: Skill; close: () => void }) {
+function FindSourceDialog({ skill, replace, close }: { skill: Skill; replace: boolean; close: () => void }) {
   const ui = useUI();
   const t = useT();
   const d = t.drawer;
@@ -52,7 +52,7 @@ function FindSourceDialog({ skill, close }: { skill: Skill; close: () => void })
     if (!trimmed || attaching) return;
     setAttaching(trimmed);
     setAttachError(undefined);
-    const saved = await ui.run(() => LibraryService.AttachSource({ skill_id: skill.id, source_input: trimmed }), {
+    const saved = await ui.run(() => LibraryService.AttachSource({ skill_id: skill.id, source_input: trimmed, replace: replace || undefined }), {
       label: d.attachingSource(skill.name),
       success: d.attachedSource(skill.name, trimmed),
       onError: (err) => {
@@ -70,7 +70,7 @@ function FindSourceDialog({ skill, close }: { skill: Skill; close: () => void })
 
   return (
     <Modal
-      title={d.findSourceTitle(skill.name)}
+      title={replace ? d.replaceSourceTitle(skill.name) : d.findSourceTitle(skill.name)}
       onClose={close}
       footer={
         <>

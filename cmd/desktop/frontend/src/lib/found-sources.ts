@@ -81,6 +81,26 @@ export function retryFindSource(skill: UnmanagedSkill) {
   findSources([skill]);
 }
 
+// retryAllFoundSources 清掉这批未纳管技能里之前记下的空结果并重新向 skills.sh 搜索来源。
+export function retryAllFoundSources(unmanaged: UnmanagedSkill[]) {
+  const candidates = unmanaged.filter((u) => !u.source_input && !u.skill_id && !u.source_latest_of);
+  if (candidates.length === 0) return;
+  const next = new Map(found);
+  let changed = false;
+  for (const u of candidates) {
+    const key = folderKey(u.scope, u.directory, u.name);
+    if (!searching.has(key) && next.get(key) === "") {
+      next.delete(key);
+      changed = true;
+    }
+  }
+  if (changed) {
+    found = next;
+    notify();
+  }
+  findSources(candidates);
+}
+
 // isSearchingSource 说明这个未纳管技能眼下是不是正在向 skills.sh 查找来源。
 export function isSearchingSource(skill: UnmanagedSkill): boolean {
   return searching.has(folderKey(skill.scope, skill.directory, skill.name));

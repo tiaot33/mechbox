@@ -16,6 +16,7 @@ import { sectionKey, type PageListing, type SkillSection } from "@/lib/pages";
 import { sourceLabel } from "@/lib/source";
 import { updatableCollections } from "@/lib/source-state";
 import { fetchable } from "@/lib/unmanaged";
+import { retryAllFoundSources } from "@/lib/found-sources";
 import { closeDrawer, doneRestoreScroll, openScope, setArrange, toggleUnfolded, usePageListing, useScopeDirectory, useView } from "@/lib/view";
 import { MentionGraphPage } from "@/components/app/mention-graph/mention-graph";
 import { SearchLine } from "./search-line";
@@ -290,16 +291,23 @@ function ScopePage({ listing: page }: { listing: Extract<PageListing, { kind: "s
                 // 搜索时节里只列搜到的，整批确认却是整个作用域的：只在不搜索时放这个入口;都是 SKILL.md 写错了的也不放。
                 !search &&
                 l.hereUnmanaged.some(fetchable) && (
-                  <Button
-                    variant="ghost"
-                    className="fetch-all-unmanaged shrink-0"
-                    title={t.fetchAllTitle}
-                    loading={same.pending}
-                    disabled={same.pending}
-                    onClick={() => void offerFetchUnmanaged(s.agents, [parseScope(scope)], { kind: "scope", label: scopeLabel(s, parseScope(scope)), elsewhere: same.copies }, false)}
-                  >
-                    {t.fetchAll}
-                  </Button>
+                  <div className="flex items-center gap-1">
+                    {l.hereUnmanaged.some((u) => fetchable(u) && !u.source_input && !u.skill_id && !u.source_latest_of) && (
+                      <Button variant="ghost" className="retry-unmanaged-sources shrink-0" onClick={() => retryAllFoundSources(l.hereUnmanaged)}>
+                        {t.retrySources}
+                      </Button>
+                    )}
+                    <Button
+                      variant="ghost"
+                      className="fetch-all-unmanaged shrink-0"
+                      title={t.fetchAllTitle}
+                      loading={same.pending}
+                      disabled={same.pending}
+                      onClick={() => void offerFetchUnmanaged(s.agents, [parseScope(scope)], { kind: "scope", label: scopeLabel(s, parseScope(scope)), elsewhere: same.copies }, false)}
+                    >
+                      {t.fetchAll}
+                    </Button>
+                  </div>
                 )
               }
             >

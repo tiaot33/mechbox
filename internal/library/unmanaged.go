@@ -4,16 +4,12 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"maps"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/tiaot33/mechbox/internal/library/internal/agentdir"
-	"github.com/tiaot33/mechbox/internal/library/internal/market"
 	"github.com/tiaot33/mechbox/internal/library/internal/process"
 	"github.com/tiaot33/mechbox/internal/library/internal/skillfile"
-	"github.com/tiaot33/mechbox/internal/library/internal/source/catalog"
 	"github.com/tiaot33/mechbox/internal/library/internal/source/discovery"
 	"github.com/tiaot33/mechbox/internal/library/internal/store"
 )
@@ -980,101 +976,24 @@ func (l *Library) FindUnmanagedSources(ctx context.Context, req FindUnmanagedSou
 	if err != nil {
 		return nil, err
 	}
-	searched := map[string][]string{}
-	for _, folder := range folders {
-		searched[folder.name] = nil
+	queries := make([]sourceQuery, len(folders))
+	for i, folder := range folders {
+		queries[i] = sourceQuery{name: folder.name, files: folder.files}
 	}
-	limit := make(parallelLimit, maxSourceSearches)
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	for name := range maps.Clone(searched) {
-		wg.Go(func() {
-			limit.do(ctx, func() {
-				results, err := market.Search(ctx, l.client, name)
-				if err != nil {
-					return
-				}
-				var inputs []string
-				for _, result := range results {
-					if _, input, ok := catalog.SearchInputs(result.Source, result.Name); ok && strings.EqualFold(result.Name, name) && !slices.Contains(inputs, input) {
-						inputs = append(inputs, input)
-					}
-				}
-				mu.Lock()
-				searched[name] = inputs
-				mu.Unlock()
-			})
-		})
-	}
-	wg.Wait()
-	wanted := map[string][]string{}
-	for name, inputs := range searched {
-		for _, input := range inputs {
-			wanted[input] = append(wanted[input], name)
-		}
-	}
-	type sourceSkill struct{ input, name string }
-	fetched := map[sourceSkill][]skillfile.File{}
-	opened := map[string]store.Source{}
-	reads := make(parallelLimit, maxSourceReads)
-	for input, names := range wanted {
-		wg.Go(func() {
-			reads.do(ctx, func() {
-				source, err := l.openSource(ctx, input, "")
-				if err != nil {
-					return
-				}
-				mu.Lock()
-				opened[input] = store.Source{Type: source.target.Type, Locator: source.target.Locator}
-				mu.Unlock()
-				for _, name := range names {
-					skills, err := source.snapshot.Fetch(ctx, []string{name})
-					if err != nil || len(skills) != 1 {
-						continue
-					}
-					mu.Lock()
-					fetched[sourceSkill{input, name}] = skills[0].Files
-					mu.Unlock()
-				}
-			})
-		})
-	}
-	wg.Wait()
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	followed, err := l.followedRanks(ctx, opened)
+	candidates, err := l.searchMarketSources(ctx, queries, false)
 	if err != nil {
 		return nil, err
 	}
 	found = []FoundUnmanagedSource{}
-	for _, folder := range folders {
-		type candidate struct {
-			input string
-			rank  int
-			score float64
-		}
-		var best *candidate
-		for _, input := range searched[folder.name] {
-			files, ok := fetched[sourceSkill{input, folder.name}]
-			if !ok {
-				continue
+	for i, folder := range folders {
+		for _, candidate := range candidates[i] {
+			if candidate.Matched {
+				found = append(found, FoundUnmanagedSource{Scope: folder.Scope, Directory: folder.Directory, Name: folder.Name, SourceInput: candidate.SourceInput})
+				break
 			}
-			each := candidate{input: input, rank: followed[input], score: skillfile.Similarity(folder.files, files)}
-			if each.score >= renameSimilarity && (best == nil || each.rank < best.rank || each.rank == best.rank && each.score > best.score) {
-				best = &each
-			}
-		}
-		if best != nil {
-			found = append(found, FoundUnmanagedSource{Scope: folder.Scope, Directory: folder.Directory, Name: folder.Name, SourceInput: best.input})
 		}
 	}
 	return found, nil
-}
-
-func (l *Library) followedRanks(ctx context.Context, opened map[string]store.Source) (map[string]int, error) {
-	ranks, _, err := l.followedRanksWithCount(ctx, opened)
-	return ranks, err
 }
 
 func (l *Library) followedRanksWithCount(ctx context.Context, opened map[string]store.Source) (map[string]int, int, error) {

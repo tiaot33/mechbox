@@ -691,7 +691,9 @@ export const en = {
       `The npx skills source record in ${and(places)} says it comes from ${source}. Attach this Source and it checks for updates and updates from there; its versions, installs and groups stay the same, and no folder is touched`,
     attachSource: "Attach Source",
     findSource: "Find Source",
+    replaceSource: "Change Source",
     findSourceTitle: (name: string) => `Find a Source for “${name}”`,
+    replaceSourceTitle: (name: string) => `Change Source for “${name}”`,
     findSourceSearching: "Searching skills.sh and comparing content…",
     findSourceRetry: "Search again",
     findSourceEmpty: "No skill with this name was found on skills.sh. You can enter a Source below.",
@@ -916,6 +918,7 @@ export const en = {
     reinstallAll: "Reinstall all",
     fetchAllTitle: "Fetch the skills here that aren't in the Library in one go: check them one by one or a whole Source at once when you confirm; the folders stay as they are",
     fetchAll: "Fetch all…",
+    retrySources: "Re-search Sources",
     groups: "Groups",
     groupChipTitle: (name: string, on: boolean) =>
       `“${name}” ${on ? "is Group installed; click to uninstall (removes only this Group's Group install)" : "isn't Group installed; click to Group install"}`,

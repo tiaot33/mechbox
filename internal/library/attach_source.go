@@ -3,6 +3,7 @@ package library
 import (
 	"cmp"
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -29,67 +30,120 @@ type SkillSourceCandidate struct {
 	Matched bool `json:"matched,omitzero"`
 }
 
-// FindSkillSources 在 skills.sh 上为库里一个没有来源的技能搜索候选来源,并读取各候选来源与当前版本比对内容相似度。
+// FindSkillSources 在 skills.sh 上为库里一个技能(不论有没有来源)搜索候选来源,并读取各候选来源与当前版本比对内容相似度。
 // 候选按库里已在跟的来源(按集合顺序)优先、再按是否达到匹配阈值与相似度从高到低、最后按 skills.sh 原顺序排列。
-// 即使某个来源暂时读不出或相似度低于 60%,skills.sh 上同名的候选仍会返回(Matched 为 false),作为兜底供用户自行判断与绑定。
+// 即使某个来源暂时读不出或相似度低于 60%,skills.sh 上同名的候选仍会返回(Matched 为 false),作为兜底供用户自行判断与绑定或更换来源。
 // skills.sh 不可达、响应异常或权限错误时直接返回错误,不静默吞错。只读:不改库、不改磁盘,联网期间不持库锁。
-// 错误:技能不存在返回 NotFound;技能已经有来源返回 FailedPrecondition;skills.sh 请求失败返回对应网络错误。
+// 错误:技能不存在返回 NotFound;skills.sh 请求失败返回对应网络错误。
 func (l *Library) FindSkillSources(ctx context.Context, id SkillID) (candidates []SkillSourceCandidate, err error) {
 	defer func() { err = typedError(err) }()
-	const operation = "find skill sources"
-	name, files, err := l.sourcelessSkillFiles(ctx, operation, id)
+	name, files, err := l.skillFilesForSourceSearch(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	results, err := market.Search(ctx, l.client, name)
+	found, err := l.searchMarketSources(ctx, []sourceQuery{{name: name, files: files}}, true)
 	if err != nil {
 		return nil, err
 	}
-	type marketHit struct {
-		input     string
-		skillName string
-		detailURL string
-		installs  *int64
-		order     int
+	return found[0], nil
+}
+
+type sourceQuery struct {
+	name  string
+	files []skillfile.File
+}
+
+type marketHit struct {
+	input     string
+	skillName string
+	detailURL string
+	installs  *int64
+	order     int
+}
+
+func (l *Library) searchMarketSources(ctx context.Context, queries []sourceQuery, strictError bool) ([][]SkillSourceCandidate, error) {
+	results := make([][]SkillSourceCandidate, len(queries))
+	for i := range results {
+		results[i] = []SkillSourceCandidate{}
 	}
-	var hits []marketHit
-	for _, result := range results {
-		if _, input, ok := catalog.SearchInputs(result.Source, result.Name); ok && strings.EqualFold(result.Name, name) && !slices.ContainsFunc(hits, func(h marketHit) bool { return h.input == input }) {
-			hits = append(hits, marketHit{input: input, skillName: result.Name, detailURL: result.DetailURL, installs: result.Installs, order: len(hits)})
+	if len(queries) == 0 {
+		return results, nil
+	}
+	searched := map[string][]marketHit{}
+	for _, query := range queries {
+		searched[query.name] = nil
+	}
+	limit := make(parallelLimit, maxSourceSearches)
+	var mu sync.Mutex
+	var firstErr error
+	var wg sync.WaitGroup
+	for name := range maps.Clone(searched) {
+		wg.Go(func() {
+			limit.do(ctx, func() {
+				found, err := market.Search(ctx, l.client, name)
+				if err != nil {
+					if strictError {
+						mu.Lock()
+						if firstErr == nil {
+							firstErr = err
+						}
+						mu.Unlock()
+					}
+					return
+				}
+				var hits []marketHit
+				for _, item := range found {
+					if _, input, ok := catalog.SearchInputs(item.Source, item.Name); ok && strings.EqualFold(item.Name, name) && !slices.ContainsFunc(hits, func(h marketHit) bool { return h.input == input }) {
+						hits = append(hits, marketHit{input: input, skillName: item.Name, detailURL: item.DetailURL, installs: item.Installs, order: len(hits)})
+					}
+				}
+				mu.Lock()
+				searched[name] = hits
+				mu.Unlock()
+			})
+		})
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	type sourceSkill struct{ input, name string }
+	wanted := map[string][]marketHit{}
+	for _, hits := range searched {
+		for _, hit := range hits {
+			if !slices.ContainsFunc(wanted[hit.input], func(h marketHit) bool { return strings.EqualFold(h.skillName, hit.skillName) }) {
+				wanted[hit.input] = append(wanted[hit.input], hit)
+			}
 		}
 	}
-	if len(hits) == 0 {
-		return []SkillSourceCandidate{}, nil
+	if len(wanted) == 0 {
+		return results, nil
 	}
 	opened := map[string]store.Source{}
-	scores := map[string]float64{}
+	fetched := map[sourceSkill][]skillfile.File{}
 	reads := make(parallelLimit, maxSourceReads)
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	for _, hit := range hits {
+	for input, hits := range wanted {
 		wg.Go(func() {
 			reads.do(ctx, func() {
-				openedSource, err := l.openSource(ctx, hit.input, "")
+				openedSource, err := l.openSource(ctx, input, "")
 				if err != nil {
 					return
 				}
 				mu.Lock()
-				opened[hit.input] = store.Source{Type: openedSource.target.Type, Locator: openedSource.target.Locator}
+				opened[input] = store.Source{Type: openedSource.target.Type, Locator: openedSource.target.Locator}
 				mu.Unlock()
-				fetched, err := openedSource.snapshot.Fetch(ctx, []string{hit.skillName})
-				if err != nil || len(fetched) != 1 {
-					if hit.skillName == name {
-						return
+				for _, hit := range hits {
+					skills, err := openedSource.snapshot.Fetch(ctx, []string{hit.skillName})
+					if err != nil || len(skills) != 1 {
+						continue
 					}
-					fetched, err = openedSource.snapshot.Fetch(ctx, []string{name})
-					if err != nil || len(fetched) != 1 {
-						return
-					}
+					mu.Lock()
+					fetched[sourceSkill{input, strings.ToLower(hit.skillName)}] = skills[0].Files
+					mu.Unlock()
 				}
-				score := skillfile.Similarity(files, fetched[0].Files)
-				mu.Lock()
-				scores[hit.input] = score
-				mu.Unlock()
 			})
 		})
 	}
@@ -101,44 +155,54 @@ func (l *Library) FindSkillSources(ctx context.Context, id SkillID) (candidates 
 	if err != nil {
 		return nil, err
 	}
-	type ranked struct {
-		candidate SkillSourceCandidate
-		rank      int
-		order     int
-	}
-	items := make([]ranked, 0, len(hits))
-	for _, hit := range hits {
-		rank, ok := followed[hit.input]
-		if !ok {
-			rank = totalFollowed
+	for i, query := range queries {
+		hits := searched[query.name]
+		if len(hits) == 0 {
+			continue
 		}
-		score := scores[hit.input]
-		items = append(items, ranked{
-			candidate: SkillSourceCandidate{
-				SourceInput: hit.input,
-				DetailURL:   hit.detailURL,
-				Installs:    hit.installs,
-				Followed:    rank < totalFollowed,
-				Similarity:  score,
-				Matched:     score >= renameSimilarity,
-			},
-			rank:  rank,
-			order: hit.order,
+		type ranked struct {
+			candidate SkillSourceCandidate
+			rank      int
+			order     int
+		}
+		items := make([]ranked, 0, len(hits))
+		for _, hit := range hits {
+			rank, ok := followed[hit.input]
+			if !ok {
+				rank = totalFollowed
+			}
+			var score float64
+			if remoteFiles, ok := fetched[sourceSkill{hit.input, strings.ToLower(hit.skillName)}]; ok {
+				score = skillfile.Similarity(query.files, remoteFiles)
+			}
+			items = append(items, ranked{
+				candidate: SkillSourceCandidate{
+					SourceInput: hit.input,
+					DetailURL:   hit.detailURL,
+					Installs:    hit.installs,
+					Followed:    rank < totalFollowed,
+					Similarity:  score,
+					Matched:     score >= renameSimilarity,
+				},
+				rank:  rank,
+				order: hit.order,
+			})
+		}
+		slices.SortFunc(items, func(a, b ranked) int {
+			return cmp.Or(
+				cmp.Compare(a.rank, b.rank),
+				compareBoolDesc(a.candidate.Matched, b.candidate.Matched),
+				cmp.Compare(b.candidate.Similarity, a.candidate.Similarity),
+				cmp.Compare(a.order, b.order),
+			)
 		})
+		candidates := make([]SkillSourceCandidate, len(items))
+		for j, item := range items {
+			candidates[j] = item.candidate
+		}
+		results[i] = candidates
 	}
-	slices.SortFunc(items, func(a, b ranked) int {
-		return cmp.Or(
-			cmp.Compare(a.rank, b.rank),
-			compareBoolDesc(a.candidate.Matched, b.candidate.Matched),
-			cmp.Compare(b.candidate.Similarity, a.candidate.Similarity),
-			cmp.Compare(a.order, b.order),
-		)
-	})
-	candidates = make([]SkillSourceCandidate, len(items))
-	for i, item := range items {
-		candidates[i] = item.candidate
-	}
-	return candidates, nil
+	return results, nil
 }
 
 func compareBoolDesc(a, b bool) int {
@@ -151,15 +215,12 @@ func compareBoolDesc(a, b bool) int {
 	return 1
 }
 
-func (l *Library) sourcelessSkillFiles(ctx context.Context, operation string, id SkillID) (string, []skillfile.File, error) {
+func (l *Library) skillFilesForSourceSearch(ctx context.Context, id SkillID) (string, []skillfile.File, error) {
 	ctx, unlock := l.sharedOperation(ctx)
 	defer unlock()
 	row, err := l.store.GetSkill(ctx, int64(id))
 	if err != nil {
 		return "", nil, err
-	}
-	if row.Source.ID != 0 {
-		return "", nil, preconditionError(operation, "the skill already has a source", ErrorDetails{SkillID: id})
 	}
 	current, err := l.store.GetCurrent(ctx, int64(id))
 	if err != nil {
@@ -176,6 +237,9 @@ type AttachSourceRequest struct {
 	SourceInput string `json:"source_input"`
 	// SourceRef 是来源的分支或 tag,同 PreviewFetchRequest.Ref,只对 Git 类来源有意义;预填同上的 SourceRef。
 	SourceRef string `json:"source_ref,omitempty"`
+	// Replace 为 true 时允许给已经有来源的技能更换成新的来源(保留版本历史、各处安装、组与备注,并清掉旧来源的检查更新结论);
+	// 为 false 时技能已有来源返回 FailedPrecondition。
+	Replace bool `json:"replace,omitzero"`
 }
 
 // AttachSource 给库里一个没有来源的技能接上来源:之后它和从这个来源入库的技能一样,进这个来源的集合(库里已有这个来源时进已有的集合),
@@ -200,7 +264,7 @@ func (l *Library) AttachSource(ctx context.Context, req AttachSourceRequest) (sk
 	if input == "" {
 		return Skill{}, argumentError(operation, "source_input", "a source input is required")
 	}
-	name, replica, err := l.sourcelessSkill(ctx, operation, req.SkillID)
+	name, prevSourceID, replica, err := l.skillForAttach(ctx, operation, req.SkillID, req.Replace)
 	if err != nil {
 		return Skill{}, err
 	}
@@ -225,7 +289,7 @@ func (l *Library) AttachSource(ctx context.Context, req AttachSourceRequest) (sk
 		}
 		if current, err := tx.GetSkill(ctx, int64(req.SkillID)); err != nil {
 			return err
-		} else if current.Source.ID != 0 || current.Name != name {
+		} else if current.Source.ID != prevSourceID || current.Name != name {
 			return preconditionError(operation, "the skill changed while the source was read", ErrorDetails{SkillID: req.SkillID})
 		}
 		followed, err := tx.FollowedSource(ctx, sourced.record.Type, sourced.record.Locator)
@@ -263,18 +327,18 @@ func (l *Library) AttachSource(ctx context.Context, req AttachSourceRequest) (sk
 	return l.skillOf(row)
 }
 
-func (l *Library) sourcelessSkill(ctx context.Context, operation string, id SkillID) (string, string, error) {
+func (l *Library) skillForAttach(ctx context.Context, operation string, id SkillID, replace bool) (string, int64, string, error) {
 	ctx, unlock := l.sharedOperation(ctx)
 	defer unlock()
 	row, err := l.store.GetSkill(ctx, int64(id))
 	if err != nil {
-		return "", "", err
+		return "", 0, "", err
 	}
-	if row.Source.ID != 0 {
-		return "", "", preconditionError(operation, "the skill already has a source", ErrorDetails{SkillID: id})
+	if row.Source.ID != 0 && !replace {
+		return "", 0, "", preconditionError(operation, "the skill already has a source", ErrorDetails{SkillID: id})
 	}
 	replica, err := l.store.Replica(ctx)
-	return row.Name, replica, err
+	return row.Name, row.Source.ID, replica, err
 }
 
 func (l *Library) sourceRecordsOf(ctx context.Context, id SkillID, name, input, ref string) ([]sourceRecord, error) {

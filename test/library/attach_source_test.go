@@ -334,12 +334,23 @@ func TestFindSkillSourcesSearchesRanksAndSurfacesErrors(t *testing.T) {
 		t.Fatalf("fallback candidates should not be marked matched: %#v", got[1:])
 	}
 
-	// 接上来源后再调 FindSkillSources 返回 FailedPrecondition。
+	// 接上来源后仍可调用 FindSkillSources 供更换来源使用;不带 Replace 调 AttachSource 返回 FailedPrecondition,带 Replace: true 可切换到新来源。
 	if _, err := f.lib.AttachSource(ctx, library.AttachSourceRequest{SkillID: pdf.ID, SourceInput: got[0].SourceInput}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.lib.FindSkillSources(ctx, pdf.ID); !library.IsCode(err, library.FailedPrecondition) {
-		t.Fatalf("FindSkillSources(sourced) error = %v, want FailedPrecondition", err)
+	again, err := f.lib.FindSkillSources(ctx, pdf.ID)
+	if err != nil || len(again) != 3 {
+		t.Fatalf("FindSkillSources(sourced) = %#v, %v, want 3 candidates for replacing source", again, err)
+	}
+	if _, err := f.lib.AttachSource(ctx, library.AttachSourceRequest{SkillID: pdf.ID, SourceInput: "https://other.example"}); !library.IsCode(err, library.FailedPrecondition) {
+		t.Fatalf("AttachSource(sourced, Replace=false) error = %v, want FailedPrecondition", err)
+	}
+	replaced, err := f.lib.AttachSource(ctx, library.AttachSourceRequest{SkillID: pdf.ID, SourceInput: "https://other.example", Replace: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replaced.Source.Type != library.SourceWellKnown || replaced.ID != pdf.ID {
+		t.Fatalf("replaced skill = %#v, want well-known source with same skill ID", replaced)
 	}
 	// 不存在的技能返回 NotFound。
 	if _, err := f.lib.FindSkillSources(ctx, 999999); !library.IsCode(err, library.NotFound) {

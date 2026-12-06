@@ -48,13 +48,16 @@ export function MetadataCard({ skill, versions }: { skill: Skill; versions: Skil
             </Button>
           </dd>
         ) : (
-          <dd>
+          <dd className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="inline-flex items-center gap-[5px]" title={wslTitle(isLocal(skill.source) ? skill.source.label : undefined)}>
               <SourceIcon type={skill.source.type} className="size-3 text-muted-foreground" />
               {sourceLabel(s, skill.source)}
               {isLocal(skill.source) && <WSLBadge path={skill.source.label} />}
-            </span>{" "}
+            </span>
             <span className="text-muted-foreground">{sourceKindLabel(skill.source.type)}</span>
+            <Button size="sm" variant="ghost" className="replace-skill-source shrink-0" onClick={() => openFindSource(skill, true)}>
+              {d.replaceSource}
+            </Button>
           </dd>
         )}
         {/* 没有来源的技能：装着的地方或显示在它下面的文件夹在 npx skills 的来源记录里记着来源时，写出来，可以接上。 */}

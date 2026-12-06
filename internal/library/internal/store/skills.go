@@ -380,10 +380,16 @@ func (q queries) SourcelessSkills(ctx context.Context) (map[int64]string, error)
 }
 
 func (t *Tx) AttachSource(ctx context.Context, skillID, sourceID int64) error {
-	if _, err := t.q.ExecContext(ctx, `UPDATE skills SET source_id = ? WHERE id = ?`, sourceID, skillID); err != nil {
+	if _, err := t.q.ExecContext(ctx, `
+		UPDATE skills SET source_id = ?,
+			update_checked_at = '', update_check_status = '', update_check_failed = 0,
+			update_check_revision = '', update_check_content = '', update_check_renamed_to = '',
+			kept_serial = 0
+		WHERE id = ?
+	`, sourceID, skillID); err != nil {
 		return fmt.Errorf("attach source: %w", wrap(err))
 	}
-	return nil
+	return t.ForgetRenames(ctx, skillID)
 }
 
 func (t *Tx) MarkSourceVersion(ctx context.Context, skillID int64, state, revision string) error {

@@ -216,6 +216,12 @@ export interface AttachSourceRequest {
      * SourceRef 是来源的分支或 tag,同 PreviewFetchRequest.Ref,只对 Git 类来源有意义;预填同上的 SourceRef。
      */
     "source_ref"?: string;
+
+    /**
+     * Replace 为 true 时允许给已经有来源的技能更换成新的来源(保留版本历史、各处安装、组与备注,并清掉旧来源的检查更新结论);
+     * 为 false 时技能已有来源返回 FailedPrecondition。
+     */
+    "replace"?: boolean;
 }
 
 /**
