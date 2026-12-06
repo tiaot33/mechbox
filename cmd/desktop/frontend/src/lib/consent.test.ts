@@ -3,12 +3,14 @@ import { describe, expect, it } from "vitest";
 import {
   AgentCode,
   InstallPlanStatus,
+  LocalSourceStatus,
   PlannedChange,
   ScopeKind,
   SkillScopeStatus,
   SourceType,
   UpdateCheckStatus,
   type Candidate,
+  type LocalSourceTarget,
   type PlannedSkill,
   type PlannedUnmanagedSkill,
   type Scope,
@@ -28,6 +30,7 @@ import {
   type CopyPlanned,
   defaultCandidates,
   defaultInstallOn,
+  defaultWriteBackSource,
   fetchPlan,
   sameFolderElsewhere,
   defaultSkills,
@@ -43,6 +46,7 @@ import {
   missingFolders,
   noInstallChoices,
   noReinstallChoices,
+  writeBackNeedsOverwrite,
   overwriteCount,
   overwriting,
   putBackAll,
@@ -513,5 +517,27 @@ describe("defaultCandidates", () => {
   it("从新技能提示进来时只勾新技能，库里同名的照样不勾", () => {
     const picked = defaultCandidates([c("a", { new: true }), c("b"), c("x", { new: true })], new Set(["x"]), true);
     expect([...picked]).toEqual(["a"]);
+  });
+});
+
+describe("本地来源文件夹写回的默认勾选", () => {
+  const target = (status: LocalSourceStatus, root_missing = false): LocalSourceTarget => ({ folder: "/home/my-skills/pdf", status, root_missing });
+
+  it("来源文件夹未被另行改过且根目录存在时默认勾上，不需要覆盖同意", () => {
+    const cur = target(LocalSourceStatus.LocalSourceCurrent);
+    expect(defaultWriteBackSource(cur)).toBe(true);
+    expect(writeBackNeedsOverwrite(cur)).toBe(false);
+  });
+
+  it("来源文件夹有修改、已不存在或根目录缺失时默认不勾;非 current 勾上时带覆盖同意", () => {
+    const modified = target(LocalSourceStatus.LocalSourceModified);
+    const missing = target(LocalSourceStatus.LocalSourceMissing);
+    const rootMissing = target(LocalSourceStatus.LocalSourceMissing, true);
+    expect(defaultWriteBackSource(modified)).toBe(false);
+    expect(defaultWriteBackSource(missing)).toBe(false);
+    expect(defaultWriteBackSource(rootMissing)).toBe(false);
+    expect(defaultWriteBackSource(undefined)).toBe(false);
+    expect(writeBackNeedsOverwrite(modified)).toBe(true);
+    expect(writeBackNeedsOverwrite(missing)).toBe(true);
   });
 });

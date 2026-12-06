@@ -11,9 +11,11 @@
 // - 从项目的作用域页照着另一个 Agent 装时，全局和其他项目默认不勾，只装这个项目。
 import {
   InstallPlanStatus,
+  LocalSourceStatus,
   PlannedChange,
   type Candidate,
   type InstallPlan,
+  type LocalSourceTarget,
   SkillScopeStatus,
   type PlannedUnmanagedSkill,
   type ReinstallRequest,
@@ -48,6 +50,15 @@ const edited = editedHere;
 // defaultInstallOn 是装出去的地方的默认勾选：用户改过的、文件夹不在了的(可能是用户有意删掉的)不勾，勾上才覆盖、才装回去。
 // 在 app 外已经更新到作者新版的照常勾上：库换成这一版之后它就是当前版本，不会被覆盖。
 export const defaultInstallOn = (p: SkillScopeInspection) => canInstall(p) && !edited(p) && p.status !== SkillScopeStatus.SkillScopeMissing;
+
+// defaultWriteBackSource 是用目录里的修改更新本地目录来源时，同步写回本地来源文件夹的默认勾选：
+// 来源文件夹未被另行改过(current)且根目录存在时默认勾上；来源目录自身也有修改(modified)或不在了(missing)时默认不勾，勾上才覆盖/重建。
+export const defaultWriteBackSource = (target?: LocalSourceTarget | null) =>
+  !!target && !target.root_missing && target.status === LocalSourceStatus.LocalSourceCurrent;
+
+// writeBackNeedsOverwrite 表示勾选写回本地来源文件夹时需要携带 overwrite_source(覆盖来源目录自己的改动或重建已删文件夹)。
+export const writeBackNeedsOverwrite = (target?: LocalSourceTarget | null) =>
+  !!target && target.status !== LocalSourceStatus.LocalSourceCurrent;
 
 const folders = Symbol("folders");
 

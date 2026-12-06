@@ -218,6 +218,9 @@ CREATE TABLE IF NOT EXISTS update_history (
     rolls_back INTEGER REFERENCES update_history(id),   -- 回滚时:回滚的是哪一次更新;其他为 NULL
     from_agent TEXT NOT NULL DEFAULT '',                -- 用 Agent 目录里的修改更新时:取内容的那一处的 Agent 代码;从来源更新与其他记录为空
     from_project_id INTEGER,                            -- 用 Agent 目录里的修改更新时:取内容的那一处的项目 ID,NULL 为全局
+    source_writeback_path TEXT NOT NULL DEFAULT '',     -- 用 Agent 目录修改更新本地目录来源时,同步写回的来源文件夹路径;为空表示未写回
+    source_writeback_outcome TEXT NOT NULL DEFAULT '',  -- 本地来源文件夹写回或回滚的结果(更新为 library.ReinstallOutcome,回滚为 library.RollbackOutcome)
+    source_writeback_error TEXT NOT NULL DEFAULT '',    -- 本地来源文件夹写回或回滚失败时的错误码(library.ErrorCode);其他为空
     created_at TEXT NOT NULL DEFAULT ''                 -- 记录时间,RFC3339Nano
 );
 

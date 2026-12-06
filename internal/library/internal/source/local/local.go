@@ -3,6 +3,7 @@ package local
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -206,4 +207,46 @@ func (s *snapshot) Check(ctx context.Context, have source.Have) (source.State, b
 		return nil, false, err
 	}
 	return nil, false, nil
+}
+
+func SkillFolder(ctx context.Context, loc source.Locator, skillName string, maxFiles int, maxBytes int64) (folder string, exists, rootMissing bool, err error) {
+	decoded, err := decode(loc)
+	if err != nil {
+		return "", false, false, err
+	}
+	root := decoded.Path
+	fsys, info, err := directory(ctx, root)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return joinPath(root, skillName), false, true, nil
+		}
+		return "", false, false, fmt.Errorf("read local source: %w", err)
+	}
+	if !info.IsDir() {
+		return joinPath(root, skillName), false, true, nil
+	}
+	skills, _, err := discovery.ScanFS(ctx, fsys, ".", discovery.NewBudget(maxFiles, maxBytes))
+	if err != nil {
+		return "", false, false, err
+	}
+	for _, skill := range skills {
+		if skill.Name == skillName {
+			if skill.Path == "." {
+				return root, true, false, nil
+			}
+			return joinPath(root, skill.Path), true, false, nil
+		}
+	}
+	return joinPath(root, skillName), false, false, nil
+}
+
+func SplitFolder(folder string) (parent, name string, ok bool) {
+	return split(folder)
+}
+
+func joinPath(root, rel string) string {
+	if distro, linux, ok := wsl.Split(root); ok {
+		return wsl.Join(distro, path.Join(linux, rel))
+	}
+	return filepath.Join(root, filepath.FromSlash(rel))
 }

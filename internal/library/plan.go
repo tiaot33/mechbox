@@ -15,6 +15,7 @@ import (
 	"github.com/tiaot33/mechbox/internal/library/internal/agentdir"
 	"github.com/tiaot33/mechbox/internal/library/internal/skillfile"
 	"github.com/tiaot33/mechbox/internal/library/internal/source"
+	"github.com/tiaot33/mechbox/internal/library/internal/source/catalog"
 	"github.com/tiaot33/mechbox/internal/library/internal/source/discovery"
 	"github.com/tiaot33/mechbox/internal/library/internal/store"
 )
@@ -42,6 +43,29 @@ type UpdatePlan struct {
 	Installs []SkillScopeInspection `json:"installs"`
 	// FromScope 是用目录里的修改更新(PlanUpdateFromScope)时取内容的那一处;从来源更新时为 nil。
 	FromScope *Scope `json:"from_scope,omitempty"`
+	// SourceFolder 是用目录里的修改更新(PlanUpdateFromScope)且技能来自本地目录来源时,可一并写回的来源文件夹及其当前状态;
+	// 其余情况为 nil。
+	SourceFolder *LocalSourceTarget `json:"source_folder,omitempty"`
+}
+
+// LocalSourceStatus 是用 Agent 目录里的修改更新时,本地目录来源里对应技能文件夹现在的状态。
+type LocalSourceStatus string
+
+const (
+	// LocalSourceCurrent 表示来源文件夹和库里当前版本(或本次修改内容)一致,未被另行改过:可以安全写回,界面默认勾选。
+	LocalSourceCurrent LocalSourceStatus = "current"
+	// LocalSourceModified 表示来源文件夹已有未读入库的改动(或无法作为有效技能读取):界面标出冲突并默认不勾,勾选覆盖才写入。
+	LocalSourceModified LocalSourceStatus = "modified"
+	// LocalSourceMissing 表示来源文件夹或来源根目录当前不存在:默认不勾,根目录存在且勾选覆盖时可重新写出。
+	LocalSourceMissing LocalSourceStatus = "missing"
+)
+
+// LocalSourceTarget 描述用 Agent 目录里的修改更新本地目录来源技能时,可同步写回的本地来源文件夹及其当前状态。
+type LocalSourceTarget struct {
+	Folder string            `json:"folder"`
+	Status LocalSourceStatus `json:"status"`
+	// RootMissing 为 true 表示本地来源的根目录已不在这台机器上(例如被移动或跨机器同步),此时无法写回。
+	RootMissing bool `json:"root_missing,omitzero"`
 }
 
 // Commit 是来源里的一次提交,只供展示。
@@ -125,13 +149,15 @@ type UpdateRisk struct {
 const planTTL = 30 * time.Minute
 
 type planState struct {
-	collection CollectionID
-	sourceID   int64
-	replica    string
-	revision   string
-	skills     map[SkillID]*plannedState
-	from       *Scope
-	timer      *time.Timer
+	collection   CollectionID
+	sourceID     int64
+	replica      string
+	revision     string
+	skills       map[SkillID]*plannedState
+	from         *Scope
+	sourceFolder *LocalSourceTarget
+	prevFiles    []skillfile.File
+	timer        *time.Timer
 }
 
 type plannedState struct {
@@ -252,12 +278,17 @@ func (l *Library) PlanUpdateFromScope(ctx context.Context, skill SkillID, scope 
 	}
 	from := edit.target.scope()
 	diff := diffDigests(skillfile.Digests(edit.current.files), skillfile.Digests(edit.latest.Files))
+	sourceFolder, err := l.inspectLocalSourceTarget(ctx, edit.current.source, edit.skill.Name, edit.current.files, edit.latest.Files)
+	if err != nil {
+		return UpdatePlan{}, err
+	}
 	plan = UpdatePlan{
 		CollectionID: edit.skill.CollectionID,
 		Source:       edit.skill.Source,
 		Skills:       []PlannedSkill{{Skill: edit.skill, Change: PlannedChanged, Risks: updateRisks(edit.current.files, edit.latest.Files), Diff: &diff}},
 		Installs:     []SkillScopeInspection{},
 		FromScope:    &from,
+		SourceFolder: sourceFolder,
 	}
 	skillScopes, err := l.listSkillScopes(ctx, skill, nil)
 	if err != nil {
@@ -274,12 +305,49 @@ func (l *Library) PlanUpdateFromScope(ctx context.Context, skill SkillID, scope 
 		}
 	}
 	item := &plannedState{name: edit.skill.Name, change: PlannedChanged, versionID: edit.current.versionID, latest: edit.latest, content: skillfile.Sum(edit.latest.Files)}
-	state := &planState{collection: edit.skill.CollectionID, sourceID: edit.current.source.ID, replica: replica, skills: map[SkillID]*plannedState{skill: item}, from: &from}
+	state := &planState{collection: edit.skill.CollectionID, sourceID: edit.current.source.ID, replica: replica, skills: map[SkillID]*plannedState{skill: item}, from: &from, sourceFolder: sourceFolder, prevFiles: edit.current.files}
 	plan.ID, err = l.registerPlan(state)
 	if err != nil {
 		return UpdatePlan{}, err
 	}
 	return plan, nil
+}
+
+func (l *Library) inspectLocalSourceTarget(ctx context.Context, src store.Source, skillName string, currentFiles, nextFiles []skillfile.File) (*LocalSourceTarget, error) {
+	if src.ID == 0 {
+		return nil, nil
+	}
+	folder, exists, rootMissing, isLocal, err := catalog.LocalSkillFolder(ctx, src.Type, src.Locator, skillName, maxFetchFiles, maxFetchSize)
+	if err != nil || !isLocal {
+		return nil, err
+	}
+	if rootMissing {
+		return &LocalSourceTarget{Folder: folder, Status: LocalSourceMissing, RootMissing: true}, nil
+	}
+	if !exists {
+		onDisk, err := agentdir.Exists(folder)
+		if err != nil {
+			return nil, fmt.Errorf("inspect local source folder: %w", err)
+		}
+		if !onDisk {
+			return &LocalSourceTarget{Folder: folder, Status: LocalSourceMissing}, nil
+		}
+	}
+	state, err := agentdir.ReadFolder(ctx, folder, maxFetchFiles, maxFetchSize)
+	if err != nil {
+		return nil, err
+	}
+	if !state.Exists {
+		return &LocalSourceTarget{Folder: folder, Status: LocalSourceMissing}, nil
+	}
+	if state.Err != nil {
+		return &LocalSourceTarget{Folder: folder, Status: LocalSourceModified}, nil
+	}
+	disk := diskOf(state)
+	if disk.same(skillfile.Digests(currentFiles)) || disk.same(skillfile.Digests(nextFiles)) {
+		return &LocalSourceTarget{Folder: folder, Status: LocalSourceCurrent}, nil
+	}
+	return &LocalSourceTarget{Folder: folder, Status: LocalSourceModified}, nil
 }
 
 type scopeEdit struct {

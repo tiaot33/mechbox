@@ -1243,6 +1243,44 @@ export interface JudgeMentionsResult {
 }
 
 /**
+ * LocalSourceStatus 是用 Agent 目录里的修改更新时,本地目录来源里对应技能文件夹现在的状态。
+ */
+export enum LocalSourceStatus {
+    /**
+     * The Go zero value for the underlying type of the enum.
+     */
+    $zero = "",
+
+    /**
+     * LocalSourceCurrent 表示来源文件夹和库里当前版本(或本次修改内容)一致,未被另行改过:可以安全写回,界面默认勾选。
+     */
+    LocalSourceCurrent = "current",
+
+    /**
+     * LocalSourceModified 表示来源文件夹已有未读入库的改动(或无法作为有效技能读取):界面标出冲突并默认不勾,勾选覆盖才写入。
+     */
+    LocalSourceModified = "modified",
+
+    /**
+     * LocalSourceMissing 表示来源文件夹或来源根目录当前不存在:默认不勾,根目录存在且勾选覆盖时可重新写出。
+     */
+    LocalSourceMissing = "missing",
+};
+
+/**
+ * LocalSourceTarget 描述用 Agent 目录里的修改更新本地目录来源技能时,可同步写回的本地来源文件夹及其当前状态。
+ */
+export interface LocalSourceTarget {
+    "folder": string;
+    "status": LocalSourceStatus;
+
+    /**
+     * RootMissing 为 true 表示本地来源的根目录已不在这台机器上(例如被移动或跨机器同步),此时无法写回。
+     */
+    "root_missing"?: boolean;
+}
+
+/**
  * MemberRemovalPolicy 决定把技能移出组或删除组时,失去该组组安装的技能如何处理。与 FolderPolicy
  * 含义与默认值都不同:只影响因此没有直接安装或组安装留着的技能,默认保留。
  */
@@ -1679,6 +1717,23 @@ export interface RecordedSkill {
 }
 
 /**
+ * RecordedSourceWriteBack 是记录里同步写回或回滚本地来源文件夹的结果。
+ */
+export interface RecordedSourceWriteBack {
+    "folder": string;
+
+    /**
+     * Outcome 在更新记录里是 ReinstallOutcome 的值,在回滚记录里是 RollbackOutcome 的值。
+     */
+    "outcome": string;
+
+    /**
+     * Error 是失败时的错误码。
+     */
+    "error"?: ErrorCode;
+}
+
+/**
  * RegisteredProject 是一个已登记项目:登记后它与每个 Agent 组成一个项目作用域。
  * 界面上「Codex · ai-workflow-engine」这样的显示用 Agent.Name 和 Name 拼出。
  */
@@ -1963,6 +2018,11 @@ export interface RollbackResult {
      * Installs 是那次更新装过的每一处(含单独重试换上的)现在的结果,按技能 ID、Agent 排序。
      */
     "installs": RollbackInstall[] | null;
+
+    /**
+     * SourceRollback 在那次更新同步写回过本地来源文件夹时给出回滚来源文件夹的结果;其余情况为 nil。
+     */
+    "source_rollback"?: SourceRollbackResult | null;
 }
 
 /**
@@ -2645,6 +2705,19 @@ export interface SourceRefs {
 }
 
 /**
+ * SourceRollbackResult 是回滚时退回本地来源文件夹的结果。
+ */
+export interface SourceRollbackResult {
+    "folder": string;
+    "outcome": RollbackOutcome;
+
+    /**
+     * 仅 RollbackFailed 时非空
+     */
+    "error"?: Error | null;
+}
+
+/**
  * SourceType 是 skill 来源的类型(见 ADR 0004)。
  */
 export enum SourceType {
@@ -2678,6 +2751,19 @@ export enum SourceType {
      */
     SourceLocal = "local",
 };
+
+/**
+ * SourceWriteBackResult 是用目录里的修改更新时,同步写回本地来源文件夹的结果。
+ */
+export interface SourceWriteBackResult {
+    "folder": string;
+    "outcome": ReinstallOutcome;
+
+    /**
+     * 仅 ReinstallFailed 时非空
+     */
+    "error"?: Error | null;
+}
 
 /**
  * SyncBackup 是 S3 上的一份备份,界面据此写「MacBook-Pro-3f9a2c 于 3 天前推送」,让用户认出拉回会恢复的是哪一份。
@@ -3177,6 +3263,12 @@ export interface UpdatePlan {
      * FromScope 是用目录里的修改更新(PlanUpdateFromScope)时取内容的那一处;从来源更新时为 nil。
      */
     "from_scope"?: Scope | null;
+
+    /**
+     * SourceFolder 是用目录里的修改更新(PlanUpdateFromScope)且技能来自本地目录来源时,可一并写回的来源文件夹及其当前状态;
+     * 其余情况为 nil。
+     */
+    "source_folder"?: LocalSourceTarget | null;
 }
 
 /**
@@ -3228,6 +3320,11 @@ export interface UpdateRecord {
      * Installs 是更新或回滚时逐处重新安装的结果;更新之后单独重试的地方也记在那次更新上,覆盖原来的结果。
      */
     "installs"?: RecordedInstall[] | null;
+
+    /**
+     * SourceWriteBack 是用目录里的修改更新本地目录来源并勾选写回来源文件夹时的结果(或回滚它时的结果);未涉及时为 nil。
+     */
+    "source_write_back"?: RecordedSourceWriteBack | null;
 
     /**
      * RolledBackBy 是回滚了这次更新的那条记录;没被回滚为零值。
@@ -3289,6 +3386,17 @@ export interface UpdateRequest {
      * Overwrite 为 true 才覆盖,文件夹不在了(missing)的地方 Overwrite 为 true 才装回去,也就是勾选即同意。没勾的地方保持原样。用目录里的修改更新时不能列取内容的那个文件夹。
      */
     "installs"?: ReinstallRequest[] | null;
+
+    /**
+     * WriteBackSource 为 true 表示用目录里的修改更新本地目录来源的技能时,一并把这次修改写回本地来源文件夹(见 UpdatePlan.SourceFolder)。
+     * 只在 PlanUpdateFromScope 生成且带有 SourceFolder 的计划里有效。
+     */
+    "write_back_source"?: boolean;
+
+    /**
+     * OverwriteSource 在 WriteBackSource 为 true 且本地来源文件夹处于 modified 或 missing 状态时需为 true 才允许覆盖或重新写出。
+     */
+    "overwrite_source"?: boolean;
 }
 
 /**
@@ -3320,6 +3428,11 @@ export interface UpdateResult {
      * Installs 是勾选的每一处的结果,与 UpdateRequest.Installs 一一对应、顺序相同;结果的含义同 Reinstall。
      */
     "installs": ReinstallResult[] | null;
+
+    /**
+     * SourceWriteBack 在 UpdateRequest.WriteBackSource 为 true 时给出写回本地来源文件夹的结果;其余情况为 nil。
+     */
+    "source_write_back"?: SourceWriteBackResult | null;
 }
 
 /**

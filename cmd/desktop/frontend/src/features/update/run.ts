@@ -12,7 +12,7 @@ import {
   type UpdatePlan,
   type UpdateRecordID,
 } from "@bindings/internal/library";
-import { updateInstalls } from "@/lib/consent";
+import { updateInstalls, writeBackNeedsOverwrite } from "@/lib/consent";
 import { messages } from "@/lib/i18n";
 import { currentSnapshot } from "@/lib/library";
 import { isLocal } from "@/lib/source";
@@ -29,17 +29,31 @@ export async function runUpdate(
   installOn: (p: SkillScopeInspection) => boolean,
   from?: string,
   confirmLinks = false, // 不经更新计划弹窗的快捷更新：写到符号链接相关的地方前先确认
+  writeBackSource = false,
 ): Promise<UpdateOutcome | "conflict" | undefined> {
   const s = currentSnapshot();
   const picked = updateInstalls(plan, checked, installOn);
   const { places, written, requests } = picked;
   if (confirmLinks && !(await confirmLinkWrites(places, written, messages().update.confirmTitle(label), messages().update.update))) return undefined;
+  const writeBack = writeBackSource && !!plan.source_folder && !plan.source_folder.root_missing;
   let conflict = false;
-  const result = await ui.run(() => LibraryService.Update({ plan: plan.id, skills: [...checked], installs: requests }), {
-    label: from ? messages().update.fromScopeLabel(from, label) : isLocal(plan.source) ? messages().update.rereadLabel(label) : messages().update.updateLabel([label]),
-    onError: (err) => (conflict = stalePlan(err)),
-    failed: (r) => (r.installs ?? []).some((x) => x.outcome === ReinstallOutcome.ReinstallFailed),
-  });
+  const result = await ui.run(
+    () =>
+      LibraryService.Update({
+        plan: plan.id,
+        skills: [...checked],
+        installs: requests,
+        write_back_source: writeBack || undefined,
+        overwrite_source: writeBack && writeBackNeedsOverwrite(plan.source_folder) ? true : undefined,
+      }),
+    {
+      label: from ? messages().update.fromScopeLabel(from, label) : isLocal(plan.source) ? messages().update.rereadLabel(label) : messages().update.updateLabel([label]),
+      onError: (err) => (conflict = stalePlan(err)),
+      failed: (r) =>
+        (r.installs ?? []).some((x) => x.outcome === ReinstallOutcome.ReinstallFailed) ||
+        r.source_write_back?.outcome === ReinstallOutcome.ReinstallFailed,
+    },
+  );
   if (conflict) return "conflict";
   if (!result) return undefined;
   return updateOutcome(s, plan, label, checked, picked, result, from);

@@ -22,6 +22,7 @@ import { describeError } from "@/lib/errors";
 import { messages, useT } from "@/lib/i18n";
 import { useSnapshot, versionQuery } from "@/lib/library";
 import { eachPlace, placeCount, scopeLabel } from "@/lib/places";
+import { shortPath } from "@/lib/paths";
 import { shortRevision } from "@/lib/source";
 import { skillName } from "@/lib/scope";
 import { Modal, ui, useBusy } from "@/lib/ui";
@@ -34,7 +35,7 @@ import { Notice } from "@/components/ui/notice";
 import { Spinner } from "@/components/ui/spinner";
 import { LinkWriteNotes } from "@/components/app/link-notes";
 import { sectionClass } from "./plan-sections";
-import { putBack, recordChanged, recordPlaced, rolledBackFully } from "./rollback-rules";
+import { putBack, recordChanged, recordPlaced, recordSourceWrittenBack, rolledBackFully } from "./rollback-rules";
 
 export function rollbackOutcome(outcome: string): { text: string; tone: Tone } {
   const t = messages().update;
@@ -104,6 +105,7 @@ function RollbackConfirm({
   const t = tt.update;
   const [working, setWorking] = useState(false);
   const places = recordPlaced(record);
+  const sourceWriteBack = recordSourceWrittenBack(record);
   const skills = recordChanged(record);
   // 「现在」是技能库里这个技能当前的版本(之后又更新过的，回滚也一样换回那次之前);已从库里移除的写那次换上的版本。
   const current = (x: RecordedSkill) => s.skills.find((k) => k.id === x.skill_id);
@@ -137,7 +139,9 @@ function RollbackConfirm({
         ui.toast(t.alreadyRolledBack, "error");
         return true;
       },
-      failed: (r) => (r.installs ?? []).some((x) => x.outcome === RollbackOutcome.RollbackFailed),
+      failed: (r) =>
+        (r.installs ?? []).some((x) => x.outcome === RollbackOutcome.RollbackFailed) ||
+        r.source_rollback?.outcome === RollbackOutcome.RollbackFailed,
     });
     setWorking(false);
     if (result) onRolledBack(result);
@@ -175,8 +179,14 @@ function RollbackConfirm({
         {skills.length === 0 && <ListRow className="text-muted-foreground">{t.rollbackNoSkills}</ListRow>}
       </ListBox>
       <div className={sectionClass}>{t.rollbackPlaces}</div>
-      {places.length ? (
+      {places.length || sourceWriteBack ? (
         <ListBox className="rollback-places">
+          {sourceWriteBack && (
+            <ListRow compact>
+              <span className="min-w-0 truncate">{tt.fromScope.sourceFolderHeading}</span>
+              <span className="min-w-0 truncate font-mono text-caption text-muted-foreground">{shortPath(s, sourceWriteBack.folder)}</span>
+            </ListRow>
+          )}
           {eachPlace(s, places).map((p) => (
             <ListRow key={placeKey(p)} compact>
               <span className="min-w-0 truncate">{scopeLabel(s, p.scope)}</span>
@@ -235,6 +245,7 @@ function RollbackLeft({ result, head, onDone }: { result: RollbackResult; head: 
   const names = new Map<SkillID, string>([...(result.removed ?? []), ...(result.skills ?? [])].map((x) => [x.skill_id, x.name]));
   const name = (id: SkillID) => names.get(id) ?? skillName(s, id);
   const left = (result.installs ?? []).filter((r) => !putBack(r));
+  const sourceLeft = result.source_rollback && !putBack(result.source_rollback) ? result.source_rollback : undefined;
   const removed = result.removed ?? [];
   return (
     <Modal
@@ -255,6 +266,15 @@ function RollbackLeft({ result, head, onDone }: { result: RollbackResult; head: 
             <Badge>{t.rollbackRemoved}</Badge>
           </ListRow>
         ))}
+        {sourceLeft && (
+          <ListRow key="source-rollback">
+            <div className="min-w-0 grow">
+              <div>{shortPath(s, sourceLeft.folder)}</div>
+              {sourceLeft.error && <div className="text-body whitespace-pre-line text-muted-foreground">{describeError(sourceLeft.error)}</div>}
+            </div>
+            <Badge tone={rollbackOutcome(sourceLeft.outcome).tone}>{rollbackOutcome(sourceLeft.outcome).text}</Badge>
+          </ListRow>
+        )}
         {eachPlace(s, left).map((r) => (
           <ListRow key={placeKey(r)}>
             <div className="min-w-0 grow">

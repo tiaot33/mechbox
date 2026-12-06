@@ -220,6 +220,18 @@ func UserAuthored(sourceType string) bool {
 	return sourceType == local.Type
 }
 
+func LocalSkillFolder(ctx context.Context, sourceType string, loc source.Locator, skillName string, maxFiles int, maxBytes int64) (folder string, exists, rootMissing, isLocal bool, err error) {
+	if sourceType != local.Type {
+		return "", false, false, false, nil
+	}
+	folder, exists, rootMissing, err = local.SkillFolder(ctx, loc, skillName, maxFiles, maxBytes)
+	return folder, exists, rootMissing, true, err
+}
+
+func SplitLocalFolder(folder string) (parent, name string, ok bool) {
+	return local.SplitFolder(folder)
+}
+
 func GitOnly(in Input) error {
 	switch {
 	case in.Ref != "":

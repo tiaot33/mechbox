@@ -13,6 +13,7 @@ import {
   type Skill,
   type SkillID,
   type SkillScopeInspection,
+  type SourceWriteBackResult,
   type UpdateHistoryFilter,
   type UpdatePlan,
   type UpdateRecord,
@@ -39,6 +40,7 @@ export interface UpdateOutcome {
   failed: ReinstallResult[];
   requests: ReinstallRequest[];
   plain: Set<string>; // 不算进 record 的地方(placeKey),没换上时按普通重新安装重试
+  sourceWriteBack?: SourceWriteBackResult;
 }
 
 // Kept 是一次更新或补装要换的地方(requests),以及没勾、保持原样的文件夹数(见 consent 的 updateInstalls / refreshRequests)。
@@ -69,6 +71,7 @@ export function updateOutcome(s: Snapshot, plan: UpdatePlan, label: string, chec
     failed: failedOnly(installs),
     requests: kept.requests,
     plain: new Set(),
+    sourceWriteBack: result.source_write_back ?? undefined,
   };
 }
 

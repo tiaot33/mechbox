@@ -8,7 +8,7 @@ import {
   type RollbackResult,
   type UpdateRecord,
 } from "@bindings/internal/library";
-import { putBack, recordChanged, recordPlaced, rolledBackFully } from "./rollback-rules";
+import { putBack, recordChanged, recordPlaced, recordSourceWrittenBack, rolledBackFully } from "./rollback-rules";
 
 const scope = { kind: ScopeKind.ScopeGlobal, agent: AgentCode.AgentClaudeCode };
 
@@ -46,10 +46,26 @@ describe("回滚之后", () => {
     expect(putBack({ outcome: RollbackOutcome.RollbackModified })).toBe(false);
   });
 
-  it("都装回了、也没有技能已从库里移除时只提示一句;否则列出原因", () => {
+  it("都装回了、本地来源也退回了、也没有技能已从库里移除时只提示一句;否则列出原因", () => {
     expect(rolledBackFully(result([RollbackOutcome.RollbackReinstalled, RollbackOutcome.RollbackCurrent]))).toBe(true);
     expect(rolledBackFully(result([]))).toBe(true);
     expect(rolledBackFully(result([RollbackOutcome.RollbackReinstalled, RollbackOutcome.RollbackMissing]))).toBe(false);
     expect(rolledBackFully(result([RollbackOutcome.RollbackReinstalled], 1))).toBe(false);
+    expect(
+      rolledBackFully({
+        ...result([RollbackOutcome.RollbackReinstalled]),
+        source_rollback: { folder: "/home/my-skills/pdf", outcome: RollbackOutcome.RollbackReinstalled },
+      }),
+    ).toBe(true);
+    expect(
+      rolledBackFully({
+        ...result([RollbackOutcome.RollbackReinstalled]),
+        source_rollback: { folder: "/home/my-skills/pdf", outcome: RollbackOutcome.RollbackModified },
+      }),
+    ).toBe(false);
+    expect(recordSourceWrittenBack({ source_write_back: { folder: "/home/my-skills/pdf", outcome: ReinstallOutcome.Reinstalled } } as UpdateRecord)?.folder).toBe(
+      "/home/my-skills/pdf",
+    );
+    expect(recordSourceWrittenBack({ source_write_back: { folder: "/home/my-skills/pdf", outcome: ReinstallOutcome.ReinstallFailed } } as UpdateRecord)).toBeUndefined();
   });
 });

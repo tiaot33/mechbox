@@ -1688,6 +1688,13 @@ export const en = {
     modifiedHere: "You edited it here too; these edits will overwrite the ones here",
     uncheckedNote: "Unchecked places stay as they are; you can reinstall there separately later.",
     nowhereElse: (name: string) => `“${name}” isn't installed anywhere else; only the Library is updated.`,
+    sourceFolderHeading: "Local Source folder",
+    sourceFolderWriteBack: "Also write changes back to the local Source folder",
+    sourceFolderModified: "The Source folder also has unimported edits; checking this will overwrite them",
+    sourceFolderMissing: "The Source folder is currently missing; checking this will recreate it with these edits",
+    sourceFolderRootMissing: "The local Source directory is not on this machine and cannot be written back",
+    sourceWriteBackDone: "Also written back to the local Source folder",
+    sourceWriteBackFailed: (reason: string) => `Could not write back to the local Source folder: ${reason}`,
   },
 
   credentials: {

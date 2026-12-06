@@ -29,19 +29,22 @@ type RecordInstall struct {
 }
 
 type Record struct {
-	ID            int64
-	SourceID      int64
-	Kind          string
-	Revision      string
-	WholeRevision bool
-	Commits       string
-	FromScope     *Scope
-	RollsBack     int64
-	RolledBackBy  int64
-	At            time.Time
-	Skills        []RecordSkill
-	Skipped       []SkippedChange
-	Installs      []RecordInstall
+	ID                     int64
+	SourceID               int64
+	Kind                   string
+	Revision               string
+	WholeRevision          bool
+	Commits                string
+	FromScope              *Scope
+	SourceWriteBackPath    string
+	SourceWriteBackOutcome string
+	SourceWriteBackError   string
+	RollsBack              int64
+	RolledBackBy           int64
+	At                     time.Time
+	Skills                 []RecordSkill
+	Skipped                []SkippedChange
+	Installs               []RecordInstall
 }
 
 func (t *Tx) AddRecord(ctx context.Context, record Record) (int64, error) {
@@ -55,8 +58,8 @@ func (t *Tx) AddRecord(ctx context.Context, record Record) (int64, error) {
 		fromAgent, fromProject = record.FromScope.Agent, record.FromScope.ProjectID
 	}
 	result, err := t.q.ExecContext(ctx, `
-		INSERT INTO update_history(source_id, kind, revision, whole_revision, commits, from_agent, from_project_id, rolls_back, created_at) VALUES (nullif(?, 0), ?, ?, ?, ?, ?, ?, ?, ?)
-	`, record.SourceID, record.Kind, record.Revision, record.WholeRevision, record.Commits, fromAgent, fromProject, rollsBack, formatTime(record.At))
+		INSERT INTO update_history(source_id, kind, revision, whole_revision, commits, from_agent, from_project_id, source_writeback_path, source_writeback_outcome, source_writeback_error, rolls_back, created_at) VALUES (nullif(?, 0), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, record.SourceID, record.Kind, record.Revision, record.WholeRevision, record.Commits, fromAgent, fromProject, record.SourceWriteBackPath, record.SourceWriteBackOutcome, record.SourceWriteBackError, rollsBack, formatTime(record.At))
 	if err != nil {
 		return 0, fmt.Errorf("record %s: %w", record.Kind, wrap(err))
 	}
@@ -95,6 +98,15 @@ func (t *Tx) RecordInstall(ctx context.Context, recordID int64, install RecordIn
 	return nil
 }
 
+func (t *Tx) RecordSourceWriteBack(ctx context.Context, recordID int64, path, outcome, errCode string) error {
+	if _, err := t.q.ExecContext(ctx, `
+		UPDATE update_history SET source_writeback_path = ?, source_writeback_outcome = ?, source_writeback_error = ? WHERE id = ?
+	`, path, outcome, errCode, recordID); err != nil {
+		return fmt.Errorf("record source writeback: %w", wrap(err))
+	}
+	return nil
+}
+
 func (q queries) Skipped(ctx context.Context, skillID int64, content string) (bool, error) {
 	var skipped bool
 	if err := q.q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM skipped_changes WHERE skill_id = ? AND content = ?)`, skillID, content).Scan(&skipped); err != nil {
@@ -104,8 +116,9 @@ func (q queries) Skipped(ctx context.Context, skillID int64, content string) (bo
 }
 
 const recordQuery = `
-	SELECT h.id, ifnull(h.source_id, 0), h.kind, h.revision, h.whole_revision, h.commits, h.from_agent, h.from_project_id, ifnull(h.rolls_back, 0),
-		ifnull((SELECT r.id FROM update_history r WHERE r.rolls_back = h.id), 0), h.created_at
+	SELECT h.id, ifnull(h.source_id, 0), h.kind, h.revision, h.whole_revision, h.commits, h.from_agent, h.from_project_id,
+		h.source_writeback_path, h.source_writeback_outcome, h.source_writeback_error,
+		ifnull(h.rolls_back, 0), ifnull((SELECT r.id FROM update_history r WHERE r.rolls_back = h.id), 0), h.created_at
 	FROM update_history h
 `
 
@@ -148,7 +161,7 @@ func (q queries) listRecords(ctx context.Context, clause string, args ...any) ([
 		var record Record
 		var at, fromAgent string
 		var fromProject sql.NullInt64
-		if err := rows.Scan(&record.ID, &record.SourceID, &record.Kind, &record.Revision, &record.WholeRevision, &record.Commits, &fromAgent, &fromProject, &record.RollsBack, &record.RolledBackBy, &at); err != nil {
+		if err := rows.Scan(&record.ID, &record.SourceID, &record.Kind, &record.Revision, &record.WholeRevision, &record.Commits, &fromAgent, &fromProject, &record.SourceWriteBackPath, &record.SourceWriteBackOutcome, &record.SourceWriteBackError, &record.RollsBack, &record.RolledBackBy, &at); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("read update record: %w", wrap(err))
 		}

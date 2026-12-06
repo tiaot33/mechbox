@@ -5,9 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/tiaot33/mechbox/internal/library/internal/agentdir"
+	"github.com/tiaot33/mechbox/internal/library/internal/skillfile"
+	"github.com/tiaot33/mechbox/internal/library/internal/source/catalog"
 	"github.com/tiaot33/mechbox/internal/library/internal/store"
 )
 
@@ -22,6 +25,18 @@ type UpdateRequest struct {
 	// Installs 是勾选的地方:勾选的技能装在哪里、换成新版。通常取自 UpdatePlan.Installs;用户改过(modified)的地方
 	// Overwrite 为 true 才覆盖,文件夹不在了(missing)的地方 Overwrite 为 true 才装回去,也就是勾选即同意。没勾的地方保持原样。用目录里的修改更新时不能列取内容的那个文件夹。
 	Installs []ReinstallRequest `json:"installs,omitempty"`
+	// WriteBackSource 为 true 表示用目录里的修改更新本地目录来源的技能时,一并把这次修改写回本地来源文件夹(见 UpdatePlan.SourceFolder)。
+	// 只在 PlanUpdateFromScope 生成且带有 SourceFolder 的计划里有效。
+	WriteBackSource bool `json:"write_back_source,omitzero"`
+	// OverwriteSource 在 WriteBackSource 为 true 且本地来源文件夹处于 modified 或 missing 状态时需为 true 才允许覆盖或重新写出。
+	OverwriteSource bool `json:"overwrite_source,omitzero"`
+}
+
+// SourceWriteBackResult 是用目录里的修改更新时,同步写回本地来源文件夹的结果。
+type SourceWriteBackResult struct {
+	Folder  string           `json:"folder"`
+	Outcome ReinstallOutcome `json:"outcome"`
+	Error   *Error           `json:"error,omitempty"` // 仅 ReinstallFailed 时非空
 }
 
 // UpdatedSkill 是更新结果里的一个技能:从哪个版本换到了哪个版本。
@@ -43,6 +58,8 @@ type UpdateResult struct {
 	Skills   []UpdatedSkill `json:"skills"`             // 勾选的技能,按请求里的顺序
 	// Installs 是勾选的每一处的结果,与 UpdateRequest.Installs 一一对应、顺序相同;结果的含义同 Reinstall。
 	Installs []ReinstallResult `json:"installs"`
+	// SourceWriteBack 在 UpdateRequest.WriteBackSource 为 true 时给出写回本地来源文件夹的结果;其余情况为 nil。
+	SourceWriteBack *SourceWriteBackResult `json:"source_write_back,omitempty"`
 }
 
 // Update 按更新计划把勾选的技能换成来源现在的内容,再把勾选的地方逐处重新安装成新版,一次确认同时完成。
@@ -80,6 +97,12 @@ func (l *Library) Update(ctx context.Context, req UpdateRequest) (result UpdateR
 	}
 	if err := validateInstalls(operation, ids, req.Installs); err != nil {
 		return UpdateResult{}, err
+	}
+	if req.OverwriteSource && !req.WriteBackSource {
+		return UpdateResult{}, argumentError(operation, "overwrite_source", "overwrite_source requires write_back_source")
+	}
+	if req.WriteBackSource && (state.from == nil || state.sourceFolder == nil) {
+		return UpdateResult{}, argumentError(operation, "write_back_source", "write_back_source only applies to scope updates of local directory sources")
 	}
 	if state.from != nil {
 		result, versions, err := l.applyScopeUpdate(ctx, operation, state, ids[0], req.Installs)
@@ -153,7 +176,98 @@ func (l *Library) finishUpdate(ctx context.Context, operation string, req Update
 	l.previewMu.Unlock()
 	var err error
 	result.Installs, err = l.reinstallForRecord(ctx, operation, result.Record, state.replica, versions, req.Installs)
+	if err != nil {
+		return result, err
+	}
+	if req.WriteBackSource && result.Record != 0 && state.sourceFolder != nil {
+		skillID := result.Skills[0].Skill.ID
+		result.SourceWriteBack, err = l.writeBackLocalSource(ctx, operation, state, result.Record, state.skills[skillID].latest.Files, req.OverwriteSource)
+	}
 	return result, err
+}
+
+func (l *Library) writeBackLocalSource(ctx context.Context, operation string, state *planState, recordID UpdateRecordID, files []skillfile.File, overwrite bool) (*SourceWriteBackResult, error) {
+	ctx, unlock := l.exclusiveOperation(ctx)
+	defer unlock()
+	folder := state.sourceFolder.Folder
+	res := &SourceWriteBackResult{Folder: folder}
+	if state.sourceFolder.RootMissing {
+		res.Outcome = ReinstallFailed
+		res.Error = preconditionError(operation, "local source directory does not exist on this machine", ErrorDetails{Path: folder})
+	} else {
+		outcome, writeErr := l.writeLocalFolder(ctx, operation, folder, state.prevFiles, files, overwrite)
+		if writeErr != nil && ctx.Err() != nil && errors.Is(writeErr, ctx.Err()) {
+			return res, ctx.Err()
+		}
+		res.Outcome = outcome
+		if writeErr != nil {
+			res.Outcome, res.Error = ReinstallFailed, ErrorOf(writeErr)
+		}
+	}
+	errCode := ""
+	if res.Error != nil {
+		errCode = string(res.Error.Code)
+	}
+	if err := l.store.InTx(ctx, func(tx *store.Tx) error {
+		return tx.RecordSourceWriteBack(ctx, int64(recordID), res.Folder, string(res.Outcome), errCode)
+	}); err != nil {
+		return res, err
+	}
+	return res, nil
+}
+
+func (l *Library) writeLocalFolder(ctx context.Context, operation, folder string, expected, files []skillfile.File, overwrite bool) (ReinstallOutcome, error) {
+	parent, name, ok := catalog.SplitLocalFolder(folder)
+	if !ok {
+		return "", preconditionError(operation, "local source path cannot be written", ErrorDetails{Path: folder})
+	}
+	parentExists, err := agentdir.Exists(parent)
+	if err != nil {
+		return "", fmt.Errorf("inspect local source parent: %w", err)
+	}
+	if !parentExists {
+		return "", preconditionError(operation, "local source directory does not exist on this machine", ErrorDetails{Path: folder})
+	}
+	exists, err := agentdir.Exists(folder)
+	if err != nil {
+		return "", fmt.Errorf("inspect local source folder: %w", err)
+	}
+	if !exists {
+		if !overwrite {
+			return "", preconditionError(operation, "local source folder is missing; confirm overwrite to recreate it", ErrorDetails{Path: folder})
+		}
+	} else {
+		state, err := agentdir.ReadFolder(ctx, folder, maxFetchFiles, maxFetchSize)
+		if err == nil {
+			err = state.Err
+		}
+		if err != nil {
+			if !overwrite && (errors.Is(err, agentdir.ErrIrregularFile) || errors.Is(err, agentdir.ErrTooLarge)) {
+				return "", preconditionError(operation, "local source folder has edits; confirm overwrite to replace it", ErrorDetails{Path: folder})
+			}
+			if !overwrite {
+				return "", err
+			}
+		} else {
+			disk := diskOf(state)
+			if disk.same(skillfile.Digests(files)) {
+				return ReinstallCurrent, nil
+			}
+			if !overwrite && !disk.same(skillfile.Digests(expected)) {
+				return "", preconditionError(operation, "local source folder has unimported edits; confirm overwrite to replace it", ErrorDetails{Path: folder})
+			}
+		}
+	}
+	change := &agentdir.Change{}
+	defer change.Rollback()
+	if err := change.Stage(ctx, parent, name, files); err != nil {
+		return "", err
+	}
+	if err := change.Commit(ctx); err != nil {
+		return "", err
+	}
+	change.Done()
+	return Reinstalled, nil
 }
 
 func (l *Library) applyScopeUpdate(ctx context.Context, operation string, state *planState, id SkillID, installs []ReinstallRequest) (UpdateResult, map[SkillID]int64, error) {

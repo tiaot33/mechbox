@@ -87,6 +87,8 @@
 //     有变化的全部技能,从技能详情页发起只勾这一个。本地目录来源的「重新读取」也是它。没换上的地方用 [Library.RetryUpdateInstalls] 单独重试。
 //   - [Library.PlanUpdateFromScope] 对巡检为用户改过的那一处生成更新计划:用那里的内容更新库里的这个技能,成为新版本;
 //     同样交给 [Library.Update] 执行,一次确认把勾选的其他地方一起换成这份修改,同样留记录、能回滚。
+//     技能来自本地目录来源时,计划一并给出来源文件夹状态([UpdatePlan].SourceFolder),支持勾选同时写回本地来源文件夹
+//     ([UpdateRequest].WriteBackSource),回滚时若来源文件夹未被再改也一并退回旧版。
 //     之后检查更新与更新计划只看来源从这份修改所基于的来源版本之后有没有改过;改过时更新计划标出 PlannedSkill.Edited,
 //     勾上更新会换掉这份修改(能回滚回来),不想要就跳过。
 //   - [Library.ListUpdateHistory] 按集合或技能列出历史:每次更新、跳过、回滚各一条;[Library.Rollback] 回滚一次更新,库与那次装过的地方

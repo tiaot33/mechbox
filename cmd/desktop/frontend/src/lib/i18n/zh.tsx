@@ -1608,6 +1608,13 @@ export const zh = {
     modifiedHere: "你在这里也改过，换成这份修改会覆盖这里的修改",
     uncheckedNote: "没勾的地方保持原样，之后可以在那里单独重新安装。",
     nowhereElse: (name: string) => `「${name}」没有装在别的地方，只更新技能库。`,
+    sourceFolderHeading: "本地来源文件夹",
+    sourceFolderWriteBack: "同时写回本地来源文件夹",
+    sourceFolderModified: "来源文件夹里也有未读入库的修改，勾上会覆盖那里的修改",
+    sourceFolderMissing: "来源文件夹现在不在了，勾上会按这份修改重新写出",
+    sourceFolderRootMissing: "本地来源目录不在这台机器上，无法写回",
+    sourceWriteBackDone: "已同步写回本地来源文件夹",
+    sourceWriteBackFailed: (reason: string) => `本地来源文件夹未能写回：${reason}`,
   },
 
   credentials: {

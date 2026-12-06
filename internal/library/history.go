@@ -10,6 +10,7 @@ import (
 
 	"github.com/tiaot33/mechbox/internal/library/internal/agentdir"
 	"github.com/tiaot33/mechbox/internal/library/internal/skillfile"
+	"github.com/tiaot33/mechbox/internal/library/internal/source/catalog"
 	"github.com/tiaot33/mechbox/internal/library/internal/store"
 )
 
@@ -50,6 +51,8 @@ type UpdateRecord struct {
 	Skills []RecordedSkill `json:"skills"`
 	// Installs 是更新或回滚时逐处重新安装的结果;更新之后单独重试的地方也记在那次更新上,覆盖原来的结果。
 	Installs []RecordedInstall `json:"installs,omitempty"`
+	// SourceWriteBack 是用目录里的修改更新本地目录来源并勾选写回来源文件夹时的结果(或回滚它时的结果);未涉及时为 nil。
+	SourceWriteBack *RecordedSourceWriteBack `json:"source_write_back,omitempty"`
 	// RolledBackBy 是回滚了这次更新的那条记录;没被回滚为零值。
 	RolledBackBy UpdateRecordID `json:"rolled_back_by,omitzero"`
 	// RollsBack 是这次回滚回滚的那次更新;其他记录为零值。
@@ -73,6 +76,15 @@ type RecordedInstall struct {
 	// Outcome 在更新记录里是 ReinstallOutcome 的值,在回滚记录里是 RollbackOutcome 的值。
 	Outcome string `json:"outcome"`
 	// Error 是没换上(failed)时的错误码。
+	Error ErrorCode `json:"error,omitempty"`
+}
+
+// RecordedSourceWriteBack 是记录里同步写回或回滚本地来源文件夹的结果。
+type RecordedSourceWriteBack struct {
+	Folder string `json:"folder"`
+	// Outcome 在更新记录里是 ReinstallOutcome 的值,在回滚记录里是 RollbackOutcome 的值。
+	Outcome string `json:"outcome"`
+	// Error 是失败时的错误码。
 	Error ErrorCode `json:"error,omitempty"`
 }
 
@@ -135,6 +147,9 @@ func recordOf(row store.Record) (UpdateRecord, error) {
 	for _, install := range row.Installs {
 		record.Installs = append(record.Installs, RecordedInstall{SkillID: SkillID(install.SkillID), Scope: scopeFrom(install.Scope), Outcome: install.Outcome, Error: ErrorCode(install.Error)})
 	}
+	if row.SourceWriteBackPath != "" {
+		record.SourceWriteBack = &RecordedSourceWriteBack{Folder: row.SourceWriteBackPath, Outcome: row.SourceWriteBackOutcome, Error: ErrorCode(row.SourceWriteBackError)}
+	}
 	return record, nil
 }
 
@@ -173,6 +188,13 @@ type RollbackInstall struct {
 	Error   *Error          `json:"error,omitempty"` // 仅 RollbackFailed 时非空
 }
 
+// SourceRollbackResult 是回滚时退回本地来源文件夹的结果。
+type SourceRollbackResult struct {
+	Folder  string          `json:"folder"`
+	Outcome RollbackOutcome `json:"outcome"`
+	Error   *Error          `json:"error,omitempty"` // 仅 RollbackFailed 时非空
+}
+
 // RollbackResult 是一次回滚的结果。
 type RollbackResult struct {
 	Record UpdateRecordID `json:"record"` // 这次回滚的记录
@@ -182,6 +204,8 @@ type RollbackResult struct {
 	Removed []RecordedSkill `json:"removed,omitempty"`
 	// Installs 是那次更新装过的每一处(含单独重试换上的)现在的结果,按技能 ID、Agent 排序。
 	Installs []RollbackInstall `json:"installs"`
+	// SourceRollback 在那次更新同步写回过本地来源文件夹时给出回滚来源文件夹的结果;其余情况为 nil。
+	SourceRollback *SourceRollbackResult `json:"source_rollback,omitempty"`
 }
 
 // Rollback 回滚一次更新:那次更新换了版本的技能,库里一律换回那次之前的版本,之后又被更新过也一样,不要求先回滚之后那次。
@@ -245,7 +269,15 @@ func (l *Library) Rollback(ctx context.Context, id UpdateRecordID) (result Rollb
 			}
 			result.Installs = append(result.Installs, item)
 		}
-		pending := false
+		sourceDone := previous.SourceWriteBackOutcome != ""
+		if sourceDone {
+			item := &SourceRollbackResult{Folder: previous.SourceWriteBackPath, Outcome: RollbackOutcome(previous.SourceWriteBackOutcome)}
+			if previous.SourceWriteBackError != "" {
+				item.Error = &Error{Code: ErrorCode(previous.SourceWriteBackError), Message: operation + ": " + previous.SourceWriteBackError}
+			}
+			result.SourceRollback = item
+		}
+		pending := rolledBackSourceWriteBack(record) && !sourceDone
 		for _, install := range record.Installs {
 			if rolledBackPlace(install) && !done[placeOf(install)] {
 				pending = true
@@ -254,7 +286,7 @@ func (l *Library) Rollback(ctx context.Context, id UpdateRecordID) (result Rollb
 		if !pending {
 			return RollbackResult{}, preconditionError(operation, "the update was already rolled back", ErrorDetails{})
 		}
-		return l.rollbackPlaces(ctx, operation, record, result, updated, removed, done)
+		return l.rollbackPlaces(ctx, operation, record, result, updated, removed, done, sourceDone)
 	}
 	err = l.store.InTx(ctx, func(tx *store.Tx) error {
 		now := clockNow()
@@ -335,7 +367,7 @@ func (l *Library) Rollback(ctx context.Context, id UpdateRecordID) (result Rollb
 	if err != nil {
 		return RollbackResult{}, err
 	}
-	return l.rollbackPlaces(ctx, operation, record, result, updated, removed, done)
+	return l.rollbackPlaces(ctx, operation, record, result, updated, removed, done, false)
 }
 
 type placeKey struct {
@@ -356,7 +388,11 @@ func rolledBackPlace(install store.RecordInstall) bool {
 	return install.Outcome == string(Reinstalled) || install.Outcome == string(ReinstallCurrent)
 }
 
-func (l *Library) rollbackPlaces(ctx context.Context, operation string, record store.Record, result RollbackResult, updated map[SkillID]store.RecordSkill, removed map[SkillID]bool, done map[placeKey]bool) (RollbackResult, error) {
+func rolledBackSourceWriteBack(record store.Record) bool {
+	return record.SourceWriteBackPath != "" && (record.SourceWriteBackOutcome == string(Reinstalled) || record.SourceWriteBackOutcome == string(ReinstallCurrent))
+}
+
+func (l *Library) rollbackPlaces(ctx context.Context, operation string, record store.Record, result RollbackResult, updated map[SkillID]store.RecordSkill, removed map[SkillID]bool, done map[placeKey]bool, sourceDone bool) (RollbackResult, error) {
 	for _, install := range record.Installs {
 		if !rolledBackPlace(install) || done[placeOf(install)] {
 			continue
@@ -387,7 +423,94 @@ func (l *Library) rollbackPlaces(ctx context.Context, operation string, record s
 		}
 		result.Installs = append(result.Installs, item)
 	}
+	if rolledBackSourceWriteBack(record) && !sourceDone && len(record.Skills) > 0 {
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
+		skill := record.Skills[0]
+		skillID := SkillID(skill.SkillID)
+		item := &SourceRollbackResult{Folder: record.SourceWriteBackPath}
+		if removed[skillID] {
+			item.Outcome = RollbackRemoved
+		} else {
+			outcome, itemErr := l.rollbackLocalSource(ctx, operation, record.SourceWriteBackPath, skill)
+			if itemErr != nil && ctx.Err() != nil && errors.Is(itemErr, ctx.Err()) {
+				return result, ctx.Err()
+			}
+			item.Outcome = outcome
+			if itemErr != nil {
+				item.Outcome, item.Error = RollbackFailed, ErrorOf(itemErr)
+			}
+		}
+		errCode := ""
+		if item.Error != nil {
+			errCode = string(item.Error.Code)
+		}
+		if err := l.store.InTx(ctx, func(tx *store.Tx) error {
+			return tx.RecordSourceWriteBack(ctx, int64(result.Record), item.Folder, string(item.Outcome), errCode)
+		}); err != nil {
+			return result, err
+		}
+		result.SourceRollback = item
+	}
 	return result, nil
+}
+
+func (l *Library) rollbackLocalSource(ctx context.Context, operation, folder string, update store.RecordSkill) (RollbackOutcome, error) {
+	parent, name, ok := catalog.SplitLocalFolder(folder)
+	if !ok {
+		return RollbackFailed, preconditionError(operation, "local source path cannot be rolled back", ErrorDetails{Path: folder})
+	}
+	parentExists, err := agentdir.Exists(parent)
+	if err != nil {
+		return "", fmt.Errorf("inspect local source parent: %w", err)
+	}
+	if !parentExists {
+		return RollbackRootMissing, nil
+	}
+	exists, err := agentdir.Exists(folder)
+	if err != nil {
+		return "", fmt.Errorf("inspect local source folder: %w", err)
+	}
+	if !exists {
+		return RollbackMissing, nil
+	}
+	state, err := agentdir.ReadFolder(ctx, folder, maxFetchFiles, maxFetchSize)
+	if err == nil {
+		err = state.Err
+	}
+	if errors.Is(err, agentdir.ErrIrregularFile) || errors.Is(err, agentdir.ErrTooLarge) {
+		return RollbackModified, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	fromFiles, err := l.store.VersionFiles(ctx, update.From)
+	if err != nil {
+		return "", err
+	}
+	disk := diskOf(state)
+	fromDigests := skillfile.Digests(fromFiles)
+	if disk.same(fromDigests) {
+		return RollbackCurrent, nil
+	}
+	toDigests, err := l.store.VersionDigests(ctx, update.To)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return "", err
+	}
+	if err != nil || !disk.same(toDigests) {
+		return RollbackModified, nil
+	}
+	change := &agentdir.Change{}
+	defer change.Rollback()
+	if err := change.Stage(ctx, parent, name, fromFiles); err != nil {
+		return "", err
+	}
+	if err := change.Commit(ctx); err != nil {
+		return "", err
+	}
+	change.Done()
+	return RollbackReinstalled, nil
 }
 
 func (l *Library) rollbackInstall(ctx context.Context, operation string, id SkillID, scope Scope, update store.RecordSkill) (RollbackOutcome, error) {

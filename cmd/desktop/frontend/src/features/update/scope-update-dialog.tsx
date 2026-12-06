@@ -3,20 +3,24 @@
 // 其他地方默认全勾，用户改过的地方默认不勾，项目不在这台机器上的不能勾。
 import { useEffect, useState } from "react";
 import { LibraryService } from "@bindings/cmd/desktop";
-import type { Scope, Skill, UpdatePlan } from "@bindings/internal/library";
-import { chosenInstallOn, noInstallChoices, toggleInstallOn, type InstallChoices } from "@/lib/consent";
+import { LocalSourceStatus, type Scope, type Skill, type UpdatePlan } from "@bindings/internal/library";
+import { chosenInstallOn, defaultWriteBackSource, noInstallChoices, toggleInstallOn, type InstallChoices } from "@/lib/consent";
 import { describeError } from "@/lib/errors";
 import { changedFiles } from "@/lib/diff";
 import { useT } from "@/lib/i18n";
 import { useSnapshot, type LibraryError } from "@/lib/library";
+import { shortPath } from "@/lib/paths";
 import { placeNames, scopeLabel } from "@/lib/places";
+import { cn } from "@/lib/utils";
 import { Modal, ui, useBusy, useUI } from "@/lib/ui";
 import { reportUpdates } from "./report";
 import { RiskList } from "./plan-sections";
 import { runUpdate } from "./run";
 import { sameFolderAsSource, stalePlan } from "./update-rules";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Hint } from "@/components/ui/field";
+import { ListBox, ListRow } from "@/components/ui/list";
 import { Notice } from "@/components/ui/notice";
 import { Spinner } from "@/components/ui/spinner";
 import { Places } from "./places";
@@ -40,6 +44,7 @@ function ScopeUpdateDialog({ skill, scope, onClose }: { skill: Skill; scope: Sco
   const [plan, setPlan] = useState<UpdatePlan | null>(null);
   const [failed, setFailed] = useState<LibraryError | null>(null);
   const [installChoices, setInstallChoices] = useState<InstallChoices>(noInstallChoices);
+  const [writeBack, setWriteBack] = useState(false);
   const [path, setPath] = useState("");
   const [conflict, setConflict] = useState(false);
   const [working, setWorking] = useState(false);
@@ -59,6 +64,7 @@ function ScopeUpdateDialog({ skill, scope, onClose }: { skill: Skill; scope: Sco
       const item = p.skills?.[0];
       setPlan(p);
       setInstallChoices(noInstallChoices);
+      setWriteBack(defaultWriteBackSource(p.source_folder));
       setConflict(false);
       setPath(item?.risks?.[0]?.path ?? changedFiles(item?.diff)[0]?.path ?? "");
     });
@@ -110,7 +116,7 @@ function ScopeUpdateDialog({ skill, scope, onClose }: { skill: Skill; scope: Sco
 
   const run = async () => {
     setWorking(true);
-    const o = await runUpdate(plan, skill.name, new Set([skill.id]), installOn, place);
+    const o = await runUpdate(plan, skill.name, new Set([skill.id]), installOn, place, false, writeBack);
     setWorking(false);
     if (o === "conflict") return setConflict(true);
     if (!o) return;
@@ -141,6 +147,34 @@ function ScopeUpdateDialog({ skill, scope, onClose }: { skill: Skill; scope: Sco
       <Hint>{t.becomes(place, skill.name)}</Hint>
       <RiskList risks={risks} onView={setPath} />
       <SkillDiff plan={plan} item={item} path={path} onPath={setPath} onError={onStale} />
+
+      {plan.source_folder && (
+        <>
+          <div className={sectionClass}>{t.sourceFolderHeading}</div>
+          <ListBox>
+            <ListRow className="scope-update-source-folder flex-col items-stretch gap-0.5">
+              <label className={cn("flex flex-wrap items-center gap-x-1.5 gap-y-0.5", !plan.source_folder.root_missing && "cursor-pointer")}>
+                <input
+                  type="checkbox"
+                  className="scope-update-write-back shrink-0 accent-primary"
+                  checked={writeBack}
+                  disabled={plan.source_folder.root_missing}
+                  onChange={(e) => setWriteBack(e.target.checked)}
+                />
+                <span>{t.sourceFolderWriteBack}</span>
+                {plan.source_folder.root_missing && <Badge>{t.sourceFolderRootMissing}</Badge>}
+                {!plan.source_folder.root_missing && plan.source_folder.status === LocalSourceStatus.LocalSourceModified && (
+                  <Badge tone="warn">{t.sourceFolderModified}</Badge>
+                )}
+                {!plan.source_folder.root_missing && plan.source_folder.status === LocalSourceStatus.LocalSourceMissing && (
+                  <Badge tone="critical">{t.sourceFolderMissing}</Badge>
+                )}
+              </label>
+              <span className="font-mono text-caption text-muted-foreground break-all">{shortPath(s, plan.source_folder.folder)}</span>
+            </ListRow>
+          </ListBox>
+        </>
+      )}
 
       {same.length > 0 && (
         <Hint className="scope-update-same">

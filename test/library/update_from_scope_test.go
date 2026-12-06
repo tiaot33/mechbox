@@ -342,3 +342,161 @@ func TestUpdateFromScopeTreatsACaseVariantLinkAsTheSameFolder(t *testing.T) {
 	}
 	requireRollbackLeavesTheEditedFolder(t, f, result.Record, codexFolder, "edited in codex")
 }
+
+func TestUpdateFromScopeWritesBackLocalSourceAndRollsBack(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	setTestHome(t, t.TempDir())
+	lib := openTestLibrary(t)
+	claude := library.GlobalScope(library.AgentClaudeCode)
+	codex := library.GlobalScope(library.AgentCodex)
+
+	// 从非 Agent 相关的本地文件夹引入技能,装到 Claude Code 和 Codex。
+	skill, sourceFolder := fetchLocalSkill(t, lib, "local-doc", "v1")
+	for _, scope := range []library.Scope{claude, codex} {
+		if err := lib.Install(ctx, skill.ID, scope, library.InstallOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 在 Claude Code 目录修改技能,生成更新计划:应识别出本地来源文件夹且状态为 current。
+	claudeFolder := filepath.Join(scopeDirectory(t, lib, claude), "local-doc")
+	writeFile(t, filepath.Join(claudeFolder, "SKILL.md"), []byte(skillDocument("local-doc", "edited in claude")), 0o644)
+	writeFile(t, filepath.Join(claudeFolder, "notes.txt"), []byte("new helper note\n"), 0o644)
+
+	plan, err := lib.PlanUpdateFromScope(ctx, skill.ID, claude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.SourceFolder == nil || plan.SourceFolder.Folder != sourceFolder || plan.SourceFolder.Status != library.LocalSourceCurrent || plan.SourceFolder.RootMissing {
+		t.Fatalf("plan.SourceFolder = %#v, want %q current", plan.SourceFolder, sourceFolder)
+	}
+
+	// 执行更新并勾选写回本地来源文件夹:库、Codex 与原本地来源文件夹一并同步。
+	result, err := lib.Update(ctx, library.UpdateRequest{
+		Plan:            plan.ID,
+		Skills:          []library.SkillID{skill.ID},
+		Installs:        []library.ReinstallRequest{{SkillID: skill.ID, Scope: codex}},
+		WriteBackSource: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.SourceWriteBack == nil || result.SourceWriteBack.Folder != sourceFolder || result.SourceWriteBack.Outcome != library.Reinstalled {
+		t.Fatalf("SourceWriteBack = %#v, want reinstalled %q", result.SourceWriteBack, sourceFolder)
+	}
+	if got, err := os.ReadFile(filepath.Join(sourceFolder, "SKILL.md")); err != nil || string(got) != skillDocument("local-doc", "edited in claude") {
+		t.Fatalf("source folder SKILL.md = %q, %v; want updated content", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(sourceFolder, "notes.txt")); err != nil || string(got) != "new helper note\n" {
+		t.Fatalf("source folder notes.txt = %q, %v; want written back", got, err)
+	}
+	requireInstalledFolder(t, scopeDirectory(t, lib, codex), "local-doc", "edited in claude")
+
+	// 此时对本地目录集合做 PlanUpdate:来源文件夹已经同步,无变化。
+	recheck, err := lib.PlanUpdate(ctx, skill.CollectionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recheck.Skills) != 1 || recheck.Skills[0].Change != library.PlannedUnchanged {
+		t.Fatalf("PlanUpdate after writeback = %#v, want unchanged", recheck.Skills)
+	}
+
+	// 历史记录里能读出本次写回的本地来源文件夹。
+	history, err := lib.ListUpdateHistory(ctx, library.UpdateHistoryFilter{SkillID: skill.ID})
+	if err != nil || len(history) != 1 || history[0].SourceWriteBack == nil || history[0].SourceWriteBack.Folder != sourceFolder || history[0].SourceWriteBack.Outcome != string(library.Reinstalled) {
+		t.Fatalf("history = %#v, %v; want recorded source writeback", history, err)
+	}
+
+	// 回滚这次更新:库、Codex 与本地来源文件夹一并退回 v1,新加的 notes.txt 也一并清掉。
+	rollback, err := lib.Rollback(ctx, result.Record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rollback.SourceRollback == nil || rollback.SourceRollback.Folder != sourceFolder || rollback.SourceRollback.Outcome != library.RollbackReinstalled {
+		t.Fatalf("SourceRollback = %#v, want RollbackReinstalled", rollback.SourceRollback)
+	}
+	if got, err := os.ReadFile(filepath.Join(sourceFolder, "SKILL.md")); err != nil || string(got) != skillDocument("local-doc", "v1") {
+		t.Fatalf("rolled back source SKILL.md = %q, %v; want v1", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(sourceFolder, "notes.txt")); !os.IsNotExist(err) {
+		t.Fatalf("rolled back source notes.txt err = %v; want removed", err)
+	}
+}
+
+func TestUpdateFromScopeProtectsModifiedLocalSourceAndRollbackRespectsSubsequentEdits(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	setTestHome(t, t.TempDir())
+	lib := openTestLibrary(t)
+	claude := library.GlobalScope(library.AgentClaudeCode)
+
+	skill, sourceFolder := fetchLocalSkill(t, lib, "local-guard", "v1")
+	if err := lib.Install(ctx, skill.ID, claude, library.InstallOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	claudeFolder := filepath.Join(scopeDirectory(t, lib, claude), "local-guard")
+	writeFile(t, filepath.Join(claudeFolder, "SKILL.md"), []byte(skillDocument("local-guard", "edited in agent")), 0o644)
+	// 本地来源目录里用户也做了未入库的修改。
+	writeFile(t, filepath.Join(sourceFolder, "SKILL.md"), []byte(skillDocument("local-guard", "edited in source")), 0o644)
+
+	plan, err := lib.PlanUpdateFromScope(ctx, skill.ID, claude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.SourceFolder == nil || plan.SourceFolder.Status != library.LocalSourceModified {
+		t.Fatalf("plan.SourceFolder = %#v, want modified", plan.SourceFolder)
+	}
+
+	// 不带 OverwriteSource 时拒绝覆盖本地来源目录(库仍成功更新,SourceWriteBack 报 failed)。
+	resNoOverwrite, err := lib.Update(ctx, library.UpdateRequest{
+		Plan:            plan.ID,
+		Skills:          []library.SkillID{skill.ID},
+		WriteBackSource: true,
+		OverwriteSource: false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resNoOverwrite.SourceWriteBack == nil || resNoOverwrite.SourceWriteBack.Outcome != library.ReinstallFailed || resNoOverwrite.SourceWriteBack.Error == nil || resNoOverwrite.SourceWriteBack.Error.Code != library.FailedPrecondition {
+		t.Fatalf("SourceWriteBack without overwrite = %#v, want failed FailedPrecondition", resNoOverwrite.SourceWriteBack)
+	}
+	if got, err := os.ReadFile(filepath.Join(sourceFolder, "SKILL.md")); err != nil || string(got) != skillDocument("local-guard", "edited in source") {
+		t.Fatalf("source SKILL.md was overwritten without consent: %q, %v", got, err)
+	}
+
+	// 再次在 Agent 目录修改并带 OverwriteSource: true 写回。
+	writeFile(t, filepath.Join(claudeFolder, "SKILL.md"), []byte(skillDocument("local-guard", "edited in agent v2")), 0o644)
+	plan2, err := lib.PlanUpdateFromScope(ctx, skill.ID, claude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resOverwrite, err := lib.Update(ctx, library.UpdateRequest{
+		Plan:            plan2.ID,
+		Skills:          []library.SkillID{skill.ID},
+		WriteBackSource: true,
+		OverwriteSource: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resOverwrite.SourceWriteBack == nil || resOverwrite.SourceWriteBack.Outcome != library.Reinstalled {
+		t.Fatalf("SourceWriteBack with overwrite = %#v, want reinstalled", resOverwrite.SourceWriteBack)
+	}
+	if got, err := os.ReadFile(filepath.Join(sourceFolder, "SKILL.md")); err != nil || string(got) != skillDocument("local-guard", "edited in agent v2") {
+		t.Fatalf("source SKILL.md = %q, %v; want agent v2", got, err)
+	}
+
+	// 写回之后用户在来源目录里又改了内容:回滚时不能覆盖这份后续修改,应返回 RollbackModified。
+	writeFile(t, filepath.Join(sourceFolder, "SKILL.md"), []byte(skillDocument("local-guard", "later manual edit")), 0o644)
+	rollback, err := lib.Rollback(ctx, resOverwrite.Record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rollback.SourceRollback == nil || rollback.SourceRollback.Outcome != library.RollbackModified {
+		t.Fatalf("SourceRollback = %#v, want RollbackModified", rollback.SourceRollback)
+	}
+	if got, err := os.ReadFile(filepath.Join(sourceFolder, "SKILL.md")); err != nil || string(got) != skillDocument("local-guard", "later manual edit") {
+		t.Fatalf("rollback overwrote later manual edit: %q, %v", got, err)
+	}
+}

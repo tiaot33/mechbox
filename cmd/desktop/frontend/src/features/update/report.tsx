@@ -1,7 +1,7 @@
 // 更新完成后的汇报：都换上了用 toast,一次更新时带"回滚";有地方没换上时列出原因，可以单独重试。
 import { useEffect, useRef, useState } from "react";
 import type { CancellablePromise } from "@wailsio/runtime";
-import type { ReinstallResult } from "@bindings/internal/library";
+import { ReinstallOutcome, type ReinstallResult } from "@bindings/internal/library";
 import { placeKey } from "@/lib/installs";
 import { describeError } from "@/lib/errors";
 import { messages, useT } from "@/lib/i18n";
@@ -20,8 +20,13 @@ import { rollbackUpdate } from "./rollback";
 
 function summarize(o: UpdateOutcome): string {
   const t = messages().update;
-  if (o.from) return t.summaryFromScope(o.from, o.label, o.placed, o.keptEdited, o.keptMissing);
-  return t.summary(o.local, o.label, o.changed, o.placed, o.keptEdited, o.keptMissing);
+  const fs = messages().fromScope;
+  const base = o.from ? t.summaryFromScope(o.from, o.label, o.placed, o.keptEdited, o.keptMissing) : t.summary(o.local, o.label, o.changed, o.placed, o.keptEdited, o.keptMissing);
+  if (!o.sourceWriteBack) return base;
+  if (o.sourceWriteBack.outcome === ReinstallOutcome.ReinstallFailed) {
+    return `${base} · ${fs.sourceWriteBackFailed(o.sourceWriteBack.error ? describeError(o.sourceWriteBack.error) : "")}`;
+  }
+  return `${base} · ${fs.sourceWriteBackDone}`;
 }
 
 // reportUpdates 汇报一次或几次更新：都换上了用 toast,一次更新时带"回滚";有地方没换上时列出原因，可以单独重试。
