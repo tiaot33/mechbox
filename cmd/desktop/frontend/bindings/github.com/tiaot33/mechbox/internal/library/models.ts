@@ -2504,6 +2504,41 @@ export enum SkillScopeStatus {
 };
 
 /**
+ * SkillSourceCandidate 是在 skills.sh 上为一个没有来源的技能找到的候选来源,可直接传给 [Library.AttachSource]。
+ */
+export interface SkillSourceCandidate {
+    /**
+     * SourceInput 是来源输入(格式同 PreviewFetchRequest.Input:GitHub 仓库为 owner/repo,well-known 站点为 https://<站点>)。
+     */
+    "source_input": string;
+
+    /**
+     * DetailURL 是 skills.sh 上该技能的详情页链接,可能为空。
+     */
+    "detail_url"?: string;
+
+    /**
+     * Installs 是 skills.sh 记录的安装次数,没有记录时为 nil。
+     */
+    "installs"?: number | null;
+
+    /**
+     * Followed 为 true 表示库里已经在跟随这个来源的集合。
+     */
+    "followed"?: boolean;
+
+    /**
+     * Similarity 是该候选来源中的技能内容与库里当前版本的相似度(0 到 1);来源读取失败或未包含该技能时为 0。
+     */
+    "similarity"?: number;
+
+    /**
+     * Matched 为 true 表示来源内容与库里当前版本达到匹配阈值(不低于 60%),界面据此优先推荐。
+     */
+    "matched"?: boolean;
+}
+
+/**
  * SkillVersion 是库里存着的技能的一个版本,由入库或更新(含用目录里的修改更新)写进库里;版本列表与按 ID 读取返回同一个值。
  * 不含文件,文件用 ID 经 ListVersionFiles / GetVersionFile 读取。
  */

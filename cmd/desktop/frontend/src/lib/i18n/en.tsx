@@ -683,6 +683,16 @@ export const en = {
     recordedSourceTitle: (places: string[], source: string) =>
       `The npx skills source record in ${and(places)} says it comes from ${source}. Attach this Source and it checks for updates and updates from there; its versions, installs and groups stay the same, and no folder is touched`,
     attachSource: "Attach Source",
+    findSource: "Find Source",
+    findSourceTitle: (name: string) => `Find a Source for “${name}”`,
+    findSourceSearching: "Searching skills.sh and comparing content…",
+    findSourceRetry: "Search again",
+    findSourceEmpty: "No skill with this name was found on skills.sh. You can enter a Source below.",
+    findSourceMatched: "Content match",
+    findSourceFollowed: "Following",
+    findSourceSimilarity: (percent: number) => `${percent}% similar`,
+    findSourceManualLabel: "Or enter a Source manually",
+    findSourceManualPlaceholder: "owner/repo, Git URL, archive URL, or local directory",
     attachSourceTitle: (name: string, source: string) => `Attach ${source} to “${name}”?`,
     attachSourceBody:
       "It then works like a skill fetched from this Source: checking for updates, updating and rolling back as usual. Its versions, installs and groups stay the same, and no folder is touched.",

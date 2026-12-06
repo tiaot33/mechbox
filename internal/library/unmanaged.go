@@ -960,7 +960,7 @@ func (l *Library) FindUnmanagedSources(ctx context.Context, req FindUnmanagedSou
 				}
 				var inputs []string
 				for _, result := range results {
-					if _, input, ok := catalog.SearchInputs(result.Source, result.Name); ok && result.Name == name && !slices.Contains(inputs, input) {
+					if _, input, ok := catalog.SearchInputs(result.Source, result.Name); ok && strings.EqualFold(result.Name, name) && !slices.Contains(inputs, input) {
 						inputs = append(inputs, input)
 					}
 				}
@@ -1037,24 +1037,29 @@ func (l *Library) FindUnmanagedSources(ctx context.Context, req FindUnmanagedSou
 }
 
 func (l *Library) followedRanks(ctx context.Context, opened map[string]store.Source) (map[string]int, error) {
+	ranks, _, err := l.followedRanksWithCount(ctx, opened)
+	return ranks, err
+}
+
+func (l *Library) followedRanksWithCount(ctx context.Context, opened map[string]store.Source) (map[string]int, int, error) {
 	ctx, unlock := l.sharedOperation(ctx)
 	defer unlock()
 	order, err := l.store.SourceOrder(ctx)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	ranks := make(map[string]int, len(opened))
 	for input, source := range opened {
 		id, err := l.store.FollowedSource(ctx, source.Type, source.Locator)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		ranks[input] = len(order)
 		if index := slices.Index(order, id); id != 0 && index >= 0 {
 			ranks[input] = index
 		}
 	}
-	return ranks, nil
+	return ranks, len(order), nil
 }
 
 const (

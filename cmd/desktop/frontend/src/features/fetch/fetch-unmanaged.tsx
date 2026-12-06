@@ -5,7 +5,7 @@ import type { FetchUnmanagedResult, UnmanagedSkill } from "@bindings/internal/li
 import { unmanagedSourceError } from "@/lib/errors";
 import { messages, useT } from "@/lib/i18n";
 import { currentSnapshot, type LibraryError } from "@/lib/library";
-import { foundSource, useFoundSources } from "@/lib/found-sources";
+import { foundSource, isSearchingSource, retryFindSource, useFoundSources } from "@/lib/found-sources";
 import { handOverNote, outsideLinkNote } from "@/lib/unmanaged";
 import { sameNameFetchNote, sameNameInLibrary, twinNote } from "@/lib/same-name";
 import { scopeKey } from "@/lib/scope";
@@ -78,7 +78,9 @@ function FetchUnmanagedDialog({
   const ui = useUI();
   const t = useT();
   // 确认框开着时才在 skills.sh 上找到来源的，用户还没动过链接就补上。
-  const found = foundSource(useFoundSources(), skill);
+  const foundSources = useFoundSources();
+  const found = foundSource(foundSources, skill);
+  const searching = isSearchingSource(skill);
   const [edited, setLink] = useState<string>();
   // 和库里某个技能一样的不问来源，也不带来源：入库只补记安装。
   const link = same ? "" : (edited ?? skill.source_input ?? found ?? "");
@@ -137,8 +139,13 @@ function FetchUnmanagedDialog({
               onKeyDown={(e) => e.key === "Enter" && void submit()}
             />
           </Field>
-          <Hint className="unmanaged-source-note">
-            {input ? t.actions.sourceNote(input === found, sourceWithRef(input, ref)) : t.actions.noSourceNote}
+          <Hint className="unmanaged-source-note flex items-center gap-2">
+            <span>{input ? t.actions.sourceNote(input === found, sourceWithRef(input, ref)) : t.actions.noSourceNote}</span>
+            {!input && !skill.source_input && (
+              <Button variant="link" size="inline" className="unmanaged-retry-source shrink-0" disabled={searching} onClick={() => retryFindSource(skill)}>
+                {t.drawer.findSourceRetry}
+              </Button>
+            )}
           </Hint>
         </>
       )}

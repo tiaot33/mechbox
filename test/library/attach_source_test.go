@@ -295,3 +295,66 @@ func TestAttachSourceKeepsTheNewSkillsOfTheCollection(t *testing.T) {
 		t.Fatalf("ListCollections() = %#v, %v, want docx and pdf, xlsx still new", collections, err)
 	}
 }
+
+func TestFindSkillSourcesSearchesRanksAndSurfacesErrors(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newSourcedSkillFixture(t)
+	redirectGitHubClone(t, f.repo)
+	site := serveSearchedSite(t, f.api)
+
+	// 另建一个同名但内容完全不同的 well-known 站点作为低相似度兜底候选。
+	site.put("https://other.example/.well-known/skills/index.json", mustJSON(t, map[string]any{
+		"skills": []map[string]any{{"name": "pdf", "description": "other", "files": []string{"SKILL.md"}}},
+	}))
+	site.put("https://other.example/.well-known/skills/pdf/SKILL.md", []byte("---\nname: pdf\ndescription: totally different\n---\n# Unrelated\n"))
+	// 再加一个读不出来的站点作为兜底候选。
+	site.statuses["https://down.example/.well-known/skills/index.json"] = 503
+
+	// 库里已入库一个无来源的 pdf(内容与 f.repo 的 v1 一致)。
+	pdf := f.sourcelessPDF(t, "v1")
+
+	// skills.sh 按大小写不敏感匹配,返回三个候选:先列低相似度和不可读的,最后列真正匹配的仓库。
+	site.searchResults(t, "pdf",
+		[2]string{"PDF", "other.example"},
+		[2]string{"pdf", "down.example"},
+		[2]string{"pdf", "owner/repo"},
+	)
+	got, err := f.lib.FindSkillSources(ctx, pdf.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("FindSkillSources() = %#v, want 3 candidates including fallbacks", got)
+	}
+	if got[0].SourceInput != "owner/repo" || !got[0].Matched || got[0].Similarity < 0.99 {
+		t.Fatalf("top candidate = %#v, want matched owner/repo", got[0])
+	}
+	if got[1].Matched || got[2].Matched {
+		t.Fatalf("fallback candidates should not be marked matched: %#v", got[1:])
+	}
+
+	// 接上来源后再调 FindSkillSources 返回 FailedPrecondition。
+	if _, err := f.lib.AttachSource(ctx, library.AttachSourceRequest{SkillID: pdf.ID, SourceInput: got[0].SourceInput}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.lib.FindSkillSources(ctx, pdf.ID); !library.IsCode(err, library.FailedPrecondition) {
+		t.Fatalf("FindSkillSources(sourced) error = %v, want FailedPrecondition", err)
+	}
+	// 不存在的技能返回 NotFound。
+	if _, err := f.lib.FindSkillSources(ctx, 999999); !library.IsCode(err, library.NotFound) {
+		t.Fatalf("FindSkillSources(missing) error = %v, want NotFound", err)
+	}
+
+	// skills.sh 不可达时直接报错,不静默返回空列表。
+	docxDir := writeUnmanagedSkill(t, scopeDirectory(t, f.lib, library.GlobalScope(library.AgentClaudeCode)), "orphan", "body")
+	_ = docxDir
+	orphan, err := f.lib.FetchUnmanaged(ctx, library.FetchUnmanagedRequest{Scope: library.GlobalScope(library.AgentClaudeCode), Name: "orphan"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	site.statuses["https://skills.sh/api/search?limit=20&q=orphan"] = 502
+	if _, err := f.lib.FindSkillSources(ctx, orphan.Skill.ID); !library.IsCode(err, library.SourceUnreachable) {
+		t.Fatalf("FindSkillSources(502) error = %v, want SourceUnreachable", err)
+	}
+}

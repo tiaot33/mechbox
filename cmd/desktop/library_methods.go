@@ -369,6 +369,11 @@ func (s *LibraryService) AttachSource(ctx context.Context, req library.AttachSou
 	return settle(s.lib.AttachSource(ctx, req))(ctx)
 }
 
+func (s *LibraryService) FindSkillSources(ctx context.Context, id library.SkillID) (candidates []library.SkillSourceCandidate, err error) {
+	s.reads.take(ctx, func() { candidates, err = s.lib.FindSkillSources(ctx, id) })
+	return settle(candidates, err)(ctx)
+}
+
 func (s *LibraryService) PlanFetchUnmanaged(ctx context.Context, req library.PlanFetchUnmanagedRequest) ([]library.PlannedUnmanagedSkill, error) {
 	return settle(s.lib.PlanFetchUnmanaged(ctx, req))(ctx)
 }

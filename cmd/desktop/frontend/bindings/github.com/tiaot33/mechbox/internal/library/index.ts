@@ -114,6 +114,7 @@ export type {
     SkillScope,
     SkillScopeFilter,
     SkillScopeInspection,
+    SkillSourceCandidate,
     SkillVersion,
     SkipRequest,
     Source,

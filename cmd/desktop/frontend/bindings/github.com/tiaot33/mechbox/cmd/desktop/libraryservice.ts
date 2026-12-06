@@ -90,6 +90,10 @@ export function FetchUnmanagedSkills(req: library$0.FetchUnmanagedSkillsRequest)
     return $Call.ByID(977900320, req);
 }
 
+export function FindSkillSources(id: library$0.SkillID): $CancellablePromise<library$0.SkillSourceCandidate[] | null> {
+    return $Call.ByID(3581216660, id);
+}
+
 export function FindUnmanagedSources(req: library$0.FindUnmanagedSourcesRequest): $CancellablePromise<library$0.FoundUnmanagedSource[] | null> {
     return $Call.ByID(2707933367, req);
 }

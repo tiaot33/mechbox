@@ -7,6 +7,7 @@ import { useSnapshot } from "@/lib/library";
 import { collectionSkills, isLocal, noSource, recordedSources, revisionSummary, revisionText, sourceKindLabel, sourceLabel, sourceWithRef } from "@/lib/source";
 import { placeNames } from "@/lib/places";
 import { attachSource } from "@/features/skill/attach-source";
+import { openFindSource } from "@/features/skill/find-source";
 import { twinNote, sameNameInLibrary } from "@/lib/same-name";
 import { sourceChanges, sourceState, type SourceState } from "@/lib/source-state";
 import { wslTitle } from "@/lib/paths";
@@ -40,8 +41,11 @@ export function MetadataCard({ skill, versions }: { skill: Skill; versions: Skil
       <dl className="meta grid grid-cols-[72px_1fr] [&:lang(en)]:grid-cols-[96px_1fr] items-center gap-x-3.5 gap-y-2.5 [&_dt]:text-muted-foreground">
         <dt>{d.collection}</dt>
         {noSource(skill.source) ? (
-          <dd className="text-muted-foreground" title={d.noSourceHint}>
-            {t.model.noSource}
+          <dd className="flex items-center gap-2 text-muted-foreground" title={d.noSourceHint}>
+            <span>{t.model.noSource}</span>
+            <Button size="sm" className="find-skill-source shrink-0" onClick={() => openFindSource(skill)}>
+              {d.findSource}
+            </Button>
           </dd>
         ) : (
           <dd>

@@ -68,6 +68,24 @@ export function forgetFoundSources() {
   notify();
 }
 
+// retryFindSource 清掉一个未纳管技能之前记下的空结果并立刻重新去 skills.sh 搜索来源。
+export function retryFindSource(skill: UnmanagedSkill) {
+  const key = folderKey(skill.scope, skill.directory, skill.name);
+  if (searching.has(key)) return;
+  if (found.get(key) === "") {
+    const next = new Map(found);
+    next.delete(key);
+    found = next;
+    notify();
+  }
+  findSources([skill]);
+}
+
+// isSearchingSource 说明这个未纳管技能眼下是不是正在向 skills.sh 查找来源。
+export function isSearchingSource(skill: UnmanagedSkill): boolean {
+  return searching.has(folderKey(skill.scope, skill.directory, skill.name));
+}
+
 function subscribe(listener: () => void) {
   listeners.add(listener);
   return () => void listeners.delete(listener);
