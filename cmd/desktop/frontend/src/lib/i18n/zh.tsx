@@ -121,6 +121,9 @@ export const zh = {
     sameNameOtherFolder: (folder: string) => `另一处的文件夹：${folder}`,
     sameNamePairTwoDirectories: (where: string, name: string, first: SameNameKind, second: SameNameKind) =>
       `${where} 的两个技能目录里都有同名的 ${name}（${kinds([first])}；${kinds([second])}）`,
+    duplicateGlobalWins: (who: string) => `全局也装了同一个技能，${who} 里全局那份生效`,
+    duplicateGlobalBoth: (who: string) => `全局也装了同一个技能，${who} 里两份都会出现`,
+    duplicateGlobalUnknown: "全局也装了同一个技能",
     sameNameFetchSourced: (name: string) =>
       `带来源入库时只和这个来源里同名的技能比：内容和它的某个版本一样时只记下装在这里，不一样时不能入库（可以清空来源）；其他来源或没有来源的同名技能不合并，入库后库里会多一个「${name}」，列表里写出各装在哪里。`,
     sameNameFetchUnsourced: (name: string) =>
@@ -834,6 +837,7 @@ export const zh = {
     fetchTitle: "放进技能库：文件夹原样不动；入库以后能开关、装到别处、随同步带走",
     fetch: "入库",
     sameName: "同名",
+    duplicateGlobal: "全局已装",
     sameNameCopies: "别处有同名的，内容不同",
     sameNameCopiesTitle: (name: string, places: string[]) =>
       `${places.join("、")} 里也有 ${name}，内容和这里的不同：不会合成一个技能，入库时只入库其中一份`,

@@ -337,46 +337,83 @@ func (s sameFolders) of(ctx context.Context, target resolvedScope, canonical str
 }
 
 func (l *Library) recognizeUnmanaged(ctx context.Context, entries []unmanagedEntry) error {
-	latests, err := l.store.SourceLatests(ctx)
-	if err != nil {
-		return err
-	}
-	names := map[string]bool{}
-	for _, latest := range latests {
-		names[latest.Name] = true
-	}
-	manifests, err := l.store.ManifestFingerprints(ctx)
-	if err != nil {
-		return err
-	}
 	sourceless, err := l.store.SourcelessSkills(ctx)
 	if err != nil {
 		return err
 	}
-	var paths []string
-	var indexes []int
+	folders := make([]scopeFolder, len(entries))
+	indexes := make([]int, len(entries))
 	for i, entry := range entries {
-		if !validFolderName(entry.Name) {
-			continue
-		}
-		if entry.found.SkillMD != nil && !manifests[skillfile.Fingerprint(entry.found.SkillMD)] && !names[skillName(entry.found.Folder)] {
-			continue
-		}
-		paths = append(paths, entry.Folder)
-		indexes = append(indexes, i)
+		folders[i] = entry.found
+		indexes[i] = i
 	}
-	return agentdir.ReadFolders(ctx, paths, maxFetchFiles, maxFetchSize, func(index int, state agentdir.FolderState) error {
+	recognized, err := l.resolveFolderIdentities(ctx, folders, indexes, true)
+	if err != nil {
+		return err
+	}
+	for i, found := range recognized {
+		entries[i].recognized(found, sourceless)
+	}
+	return nil
+}
+
+func (l *Library) resolveFolderIdentities(ctx context.Context, folders []scopeFolder, indexes []int, includeLatests bool) ([]recognition, error) {
+	results := make([]recognition, len(folders))
+	if len(indexes) == 0 {
+		return results, nil
+	}
+	var latests []store.SourceLatest
+	names := map[string]bool{}
+	if includeLatests {
+		var err error
+		if latests, err = l.store.SourceLatests(ctx); err != nil {
+			return nil, err
+		}
+		for _, latest := range latests {
+			names[latest.Name] = true
+		}
+	}
+	manifests, err := l.store.ManifestFingerprints(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	var grouped [][]int
+	byCanonical := map[string]int{}
+	for _, index := range indexes {
+		found := folders[index]
+		if found.skillID != 0 || !validFolderName(found.Name) {
+			continue
+		}
+		if found.SkillMD != nil && !manifests[skillfile.Fingerprint(found.SkillMD)] && !names[skillName(found.Folder)] {
+			continue
+		}
+		at, ok := byCanonical[found.canonical]
+		if !ok {
+			at = len(paths)
+			byCanonical[found.canonical] = at
+			paths = append(paths, found.Path)
+			grouped = append(grouped, nil)
+		}
+		grouped[at] = append(grouped[at], index)
+	}
+	if len(paths) == 0 {
+		return results, nil
+	}
+	err = agentdir.ReadFolders(ctx, paths, maxFetchFiles, maxFetchSize, func(index int, state agentdir.FolderState) error {
 		if !state.Exists || state.Err != nil {
 			return nil
 		}
-		entry := &entries[indexes[index]]
 		found, err := recognize(ctx, l.store, diskOf(state), latests)
 		if err != nil {
 			return err
 		}
-		entry.recognized(found, sourceless)
+		for _, folderIndex := range grouped[index] {
+			results[folderIndex] = found
+		}
 		return nil
 	})
+	return results, err
 }
 
 func (u *UnmanagedSkill) recognized(found recognition, sourceless map[int64]string) {
@@ -498,19 +535,31 @@ type SameNameSkill struct {
 // 每一对同名的文件夹各一条:全局里的一个技能和几个项目里的同名时每个项目各一条,同一处有几个文件夹同名时两两各一条。
 // 几个 Agent 读同一个目录时每个 Agent 各列一条。只读:不改库、不改磁盘。Agent 目录不存在、项目不在这台机器上时那里没有结果。
 // 结果按 Kind、Agent、项目 ID、Name、First 的文件夹、Second 的文件夹排序。
+type scopeDiskView struct {
+	folders []scopeFolder
+}
+
+func (l *Library) scanScopeDiskView(ctx context.Context, only map[Scope]bool) (scopeDiskView, error) {
+	folders, err := l.scopeFolders(ctx, only)
+	if err != nil {
+		return scopeDiskView{}, err
+	}
+	copies, err := l.currentCopies(ctx, folders)
+	if err != nil {
+		return scopeDiskView{}, err
+	}
+	return scopeDiskView{folders: withoutMarked(folders, copies)}, nil
+}
+
 func (l *Library) ListSameNameSkills(ctx context.Context) (skills []SameNameSkill, err error) {
 	ctx, unlock := l.sharedOperation(ctx)
 	defer unlock()
 	defer func() { err = typedError(err) }()
-	folders, err := l.scopeFolders(ctx, nil)
+	view, err := l.scanScopeDiskView(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
-	copies, err := l.currentCopies(ctx, folders)
-	if err != nil {
-		return nil, err
-	}
-	folders = withoutMarked(folders, copies)
+	folders := view.folders
 	type named struct {
 		scope Scope
 		name  string
@@ -546,7 +595,7 @@ func (l *Library) ListSameNameSkills(ctx context.Context) (skills []SameNameSkil
 			}
 		}
 	}
-	if err := l.identifyScopeFolders(ctx, folders, candidates); err != nil {
+	if err := l.identifyCurrentScopeFolders(ctx, folders, candidates); err != nil {
 		return nil, err
 	}
 	sameNameFolder := func(found scopeFolder) SameNameFolder {
@@ -591,57 +640,40 @@ func (l *Library) ListSameNameSkills(ctx context.Context) (skills []SameNameSkil
 	return skills, nil
 }
 
-func (l *Library) identifyScopeFolders(ctx context.Context, folders []scopeFolder, candidates map[int]bool) error {
-	var unmatched []int
+func (l *Library) identifyCurrentScopeFolders(ctx context.Context, folders []scopeFolder, candidates map[int]bool) error {
+	indexes := make([]int, 0, len(candidates))
 	for index := range candidates {
-		if folders[index].skillID == 0 && validFolderName(folders[index].Name) {
-			unmatched = append(unmatched, index)
+		if folders[index].skillID == 0 {
+			indexes = append(indexes, index)
 		}
 	}
-	if len(unmatched) == 0 {
+	if len(indexes) == 0 {
 		return nil
 	}
-	manifests, err := l.store.ManifestFingerprints(ctx)
+	recognized, err := l.resolveFolderIdentities(ctx, folders, indexes, false)
 	if err != nil {
 		return err
 	}
-	var paths []string
-	var grouped [][]int
-	byCanonical := map[string]int{}
-	for _, index := range unmatched {
-		found := folders[index]
-		if found.SkillMD != nil && !manifests[skillfile.Fingerprint(found.SkillMD)] {
+	heads := map[SkillID]VersionID{}
+	for _, index := range indexes {
+		found := recognized[index]
+		if found.skillID == 0 {
 			continue
 		}
-		at, ok := byCanonical[found.canonical]
+		head, ok := heads[found.skillID]
 		if !ok {
-			at = len(paths)
-			byCanonical[found.canonical] = at
-			paths = append(paths, found.Path)
-			grouped = append(grouped, nil)
+			_, headID, err := l.store.SkillHead(ctx, int64(found.skillID))
+			if err != nil {
+				return err
+			}
+			head = VersionID(headID)
+			heads[found.skillID] = head
 		}
-		grouped[at] = append(grouped[at], index)
+		if found.versionID == head {
+			folders[index].matchedSkillID = found.skillID
+		}
 	}
-	if len(paths) == 0 {
-		return nil
-	}
-	return agentdir.ReadFolders(ctx, paths, maxFetchFiles, maxFetchSize, func(index int, state agentdir.FolderState) error {
-		if !state.Exists || state.Err != nil {
-			return nil
-		}
-		matched, versionID, err := matchingSkill(ctx, l.store, diskOf(state))
-		if err != nil || matched == 0 {
-			return err
-		}
-		_, head, err := l.store.SkillHead(ctx, matched)
-		if err != nil || versionID != head {
-			return err
-		}
-		for _, folderIndex := range grouped[index] {
-			folders[folderIndex].matchedSkillID = SkillID(matched)
-		}
-		return nil
-	})
+	return nil
 }
 
 func (l *Library) currentCopies(ctx context.Context, folders []scopeFolder) ([]bool, error) {

@@ -120,6 +120,9 @@ export const en = {
     sameNameOtherFolder: (folder: string) => `The other folder: ${folder}`,
     sameNamePairTwoDirectories: (where: string, name: string, first: SameNameKind, second: SameNameKind) =>
       `${where} has a skill named ${name} in two skills directories (${kinds([first])}; ${kinds([second])})`,
+    duplicateGlobalWins: (who: string) => `Also installed globally; ${who} uses the global copy`,
+    duplicateGlobalBoth: (who: string) => `Also installed globally; both copies appear in ${who}`,
+    duplicateGlobalUnknown: "Also installed globally",
     sameNameFetchSourced: (name: string) =>
       `With a Source, it's compared only with the same-named skill from that Source: if the content matches one of its Versions, it's just recorded as installed here; if not, it can't be fetched (you can clear the Source). Same-named skills from other Sources or with no Source aren't merged—the Library will have another “${name}”, and the list shows where each is installed.`,
     sameNameFetchUnsourced: (name: string) =>
@@ -878,6 +881,7 @@ export const en = {
     fetchTitle: "Put it in the Library: the folder stays as it is; once fetched, you can turn it on or off, install it elsewhere, and take it along with Sync",
     fetch: "Fetch",
     sameName: "Same name",
+    duplicateGlobal: "Also in Global",
     sameNameCopies: "Same name elsewhere, different content",
     sameNameCopiesTitle: (name: string, places: string[]) =>
       `${places.join(", ")} also ${places.length === 1 ? "has" : "have"} ${name} with different content: they won't be merged into one skill, and only one copy gets fetched`,

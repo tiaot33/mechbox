@@ -11,7 +11,7 @@ import {
   type UnmanagedSkill,
 } from "@bindings/internal/library";
 import type { Snapshot } from "./library";
-import { sameNameCopies, sameNameNote, sameNameScopes, skillSameNameNote } from "./same-name";
+import { duplicateGlobalNote, sameNameCopies, sameNameNote, sameNameScopes, skillSameNameNote } from "./same-name";
 import type { SkillScopeInspection } from "@bindings/internal/library";
 
 const snapshot = (s: Partial<Snapshot>) =>
@@ -122,15 +122,21 @@ describe("skillSameNameNote", () => {
     expect(skillSameNameNote(s, 6)).toBeUndefined();
   });
 
-  it("同一个技能同时装在全局和项目时，不按同名冲突提示", () => {
+  it("同一个技能同时装在全局和项目时，不按同名冲突提示，改由 duplicateGlobalNote 给轻提示", () => {
     const same = globalAndProject("codex", 1, "docs", { folder: "/home/.codex/skills/docs", skill_id: 4 }, { folder: "/home/web/.agents/skills/docs", skill_id: 4 });
     const s = snapshot({
       agents: [{ ...agent("codex", ".agents/skills"), name: "Codex", same_name: SameNameRule.SameNameBothShown }],
       projects: [{ id: 1, name: "web-app", path: "/home/web" }] as Snapshot["projects"],
+      skillScopes: [
+        { skill_id: 4, scope: where("codex"), folder: "/home/.agents/skills/docs" } as SkillScopeInspection,
+        { skill_id: 4, scope: where("codex", 1), folder: "/home/web/.agents/skills/docs" } as SkillScopeInspection,
+      ],
       sameName: [same],
     } as Partial<Snapshot>);
     expect(skillSameNameNote(s, 4)).toBeUndefined();
     expect(sameNameNote(s, "codex@1", "/home/web/.agents/skills/docs")).toBeUndefined();
+    expect(duplicateGlobalNote(s, "codex@1", 4)?.text).toBe("全局也装了同一个技能，Codex 里两份都会出现");
+    expect(duplicateGlobalNote(s, "codex@0", 4)).toBeUndefined();
   });
 });
 

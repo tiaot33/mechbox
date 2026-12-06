@@ -12,7 +12,7 @@ import type { Snapshot } from "./library";
 import { missingAt, missingNames } from "./mentions";
 import { shortPath } from "./paths";
 import { eachPlace, globalScopesSeenFrom, placeLabel } from "./places";
-import { sameNameInLibrary, sameNameNote, skillSameNameNote } from "./same-name";
+import { duplicateGlobalNote, sameNameInLibrary, sameNameNote, skillSameNameNote } from "./same-name";
 import { groupName, scopeKey, type ScopeKey } from "./scope";
 import { sourceState } from "./source-state";
 import { extraCopyNote, folderNotes, identicalIn, identicalState, notTakenOver, skillFileProblemText, unmanagedIn } from "./unmanaged";
@@ -112,7 +112,12 @@ export function skillRowState(s: Snapshot, skill: Skill, install: RowInstall, el
   // 合成一处的几个 Agent 各自装在不同目录时，每个文件夹的同名都说。
   const folders = install.places.length && !at?.fromGlobal ? install.places.map((p) => p.folder) : here ? [here.folder] : identical ? [identical.folder] : [];
   const same = at ? joinNotes(folders.map((folder) => sameNameNote(s, at.scope, folder))) : skillSameNameNote(s, skill.id);
-  const own = [same && sameNameAlert(same), sameNameCopiesAlert(skill.name, elsewhere)];
+  const dup = at && !at.fromGlobal && here ? duplicateGlobalNote(s, at.scope, skill.id) : undefined;
+  const own = [
+    same && sameNameAlert(same),
+    dup && { tone: "info" as const, label: t.duplicateGlobal, tip: dup.text, className: "duplicate-global-badge" },
+    sameNameCopiesAlert(skill.name, elsewhere),
+  ];
   const alerts = [...own, ...(foreign ? [] : skillAlerts(s, skill, install))].filter((x): x is RowAlert => !!x);
   if (!at) return { alerts: inOrder(alerts, true), plain: sourceState(skill).kept ? { text: t.keptDeleted, title: t.keptDeletedTitle } : undefined };
   if (!identical) return { alerts: inOrder(alerts, true), plain: scopePlain(install, !!at.fromGlobal) };

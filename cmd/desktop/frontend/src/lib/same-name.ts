@@ -198,6 +198,38 @@ export function sameNameCopies(plan: PlannedUnmanagedSkill[], key: ScopeKey): Ma
 
 // ---------- 库里同名的技能 ----------
 
+// duplicateGlobalNote 是同一个技能同时装在这个项目和全局时的轻提示(与不同技能的「同名冲突」分开)：
+// 仅在项目作用域里、对应 Agent 全局也装着同一个 SkillID 时返回说明，按客户端规则温柔告知重复安装的影响。
+export function duplicateGlobalNote(s: Snapshot, key: ScopeKey, skillID: SkillID): Note | undefined {
+  const scope = parseScope(key);
+  if (!scope.project_id) return undefined;
+  const agents = mergedAgents(s, scope.agent, placeOf(scope));
+  const globals = s.skillScopes.filter((p) => p.skill_id === skillID && !p.scope.project_id && agents.includes(p.scope.agent));
+  if (!globals.length) return undefined;
+  const m = messages().model;
+  const byKnown = new Map<SameNameRule, string[]>();
+  for (const g of globals) {
+    const rule = s.agents.find((a) => a.code === g.scope.agent)?.same_name ?? SameNameRule.SameNameUnknown;
+    const list = byKnown.get(rule) ?? [];
+    if (!list.includes(g.scope.agent)) list.push(g.scope.agent);
+    byKnown.set(rule, list);
+  }
+  const known = [...byKnown.entries()].filter(([rule]) => rule !== SameNameRule.SameNameUnknown);
+  const groups = known.length ? known : [...byKnown.entries()];
+  const text = groups
+    .map(([rule, codes]) => {
+      const who = codes.map((code) => agentName(s, code as Scope["agent"])).join(m.listSeparator);
+      return {
+        [SameNameRule.SameNameGlobalWins]: m.duplicateGlobalWins(who),
+        [SameNameRule.SameNameBothShown]: m.duplicateGlobalBoth(who),
+        [SameNameRule.SameNameUnknown]: m.duplicateGlobalUnknown,
+      }[rule];
+    })
+    .join("\n");
+  const title = [...new Set(globals.map((g) => m.sameNameGlobalFolder(shortPath(s, g.folder))))].join("\n");
+  return { text, title };
+}
+
 // sameNameInLibrary 是库里和它同名的其他技能(同名但内容不同的不合并，见入库)。
 export function sameNameInLibrary(s: Snapshot, skill: Pick<Skill, "id" | "name">): Skill[] {
   return s.skills.filter((x) => x.name === skill.name && x.id !== skill.id);
