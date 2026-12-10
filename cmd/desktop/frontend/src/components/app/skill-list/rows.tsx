@@ -82,6 +82,7 @@ export function SkillRow(props: {
   fromGlobal?: boolean;
   showSource: boolean;
   hideGroup?: number; // 所在的组的节：每行都属于它，不再重复显示
+  viaGroup?: string; // 所在的已组安装的组节名：最后一列不再重复写随这个组安装
 }) {
   const s = useSnapshot();
   const { skill, scope } = props;
@@ -89,7 +90,7 @@ export function SkillRow(props: {
   const selected = useView((v) => v.drawer === skill.id);
   const picked = useView((v) => v.picked.has(skill.id));
   const t = useT();
-  const at: RowAt | undefined = scope ? { scope, fromGlobal: props.fromGlobal } : undefined;
+  const at: RowAt | undefined = scope ? { scope, fromGlobal: props.fromGlobal, viaGroup: props.viaGroup } : undefined;
   // 这里装着的那一处、和它一模一样但不是库装的那一份、最后一列说的那一处(来自全局的是全局那一处)。
   const install = rowInstall(s, skill, at);
   const { here, direct, identical, place, via, foreign } = install;

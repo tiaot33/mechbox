@@ -813,6 +813,8 @@ export const zh = {
     installDirect: "直接安装到这个作用域",
     hereState: (direct: boolean, via: string[]) =>
       [direct ? "直接安装" : "", via.length ? `随「${via.join("」「")}」安装` : ""].filter(Boolean).join(" + "),
+    hereStateAlso: (direct: boolean, via: string[]) =>
+      `同时${[direct ? "直接安装" : "", via.length ? `随「${via.join("」「")}」安装` : ""].filter(Boolean).join(" + ")}`,
     notInstalled: "未安装",
     fromGlobal: "来自全局",
     notInLibraryTitle:
@@ -893,7 +895,6 @@ export const zh = {
     hideNotInstalled: "收起没装的",
     hideNotHere: "收起没装在这里的",
     notHereBlock: (names: string[], more: boolean) => `技能库里${more ? "还" : ""}有 ${names.length} 个，没装到这里：${firstNames(names)}`,
-    hereCount: (n: number) => `装在这里 ${n}`,
     groupOnly: (name: string, via: string[]) =>
       via.length > 1
         ? `「${name}」随「${via.join("」「")}」安装。要在这里不用它，撤掉这几个组在这里的组安装，或把它移出这几个组。`
@@ -918,6 +919,17 @@ export const zh = {
     scopeSeesProject: (agent: string, project: string, n: number) => `${agent} 在 ${project} 的目录里有 ${n} 个技能`,
     sectionGlobal: "来自全局",
     sectionGlobalTitle: "Agent 在项目里也看得到全局装的技能；要改请打开全局",
+    sectionDirect: "直接安装",
+    sectionDirectTitle: "单独直接安装到这个作用域的技能；开关可直接装卸",
+    sectionSharedGroup: "共用目录的组安装",
+    sectionSharedGroupTitle: "这些技能是在共用同一目录的其他 Agent 上通过组安装装进来的；要在这里停用，请在对应的组上卸载",
+    sectionIdentical: "不是 app 装的",
+    sectionIdenticalTitle: "这些文件夹的内容和技能库里一模一样，但不是由 Mechbox 安装的（例如提交在项目仓库里或指向外部目录的符号链接）。点「入库」交给 app 管，不点也照常能用",
+    scopeGroupUninstall: "卸载组安装",
+    scopeGroupInstallMissing: "补齐成员",
+    scopeGroupInstallMissingTitle: "重新执行这个组的组安装，把尚未装上的成员补齐",
+    scopeGroupNoMembersHere: "组里的技能还没装到这里，可能是目标位置有同名文件夹被跳过了；点上面的「补齐成员」可重新组安装。",
+    scopeGroupMissingProject: "项目目录不在这台机器上，组里的技能暂时装不上；改项目位置后再补齐。",
     nothingHere: "这里还没有装技能。展开下面库里没装在这里的技能、打开开关，或把技能、组、集合拖到右栏的这一行。",
     projectHas: (project: string, n: number) => `${project} 里有 ${n} 个技能`,
     projectDirectory: "项目目录",

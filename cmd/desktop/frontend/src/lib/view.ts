@@ -56,6 +56,7 @@ export interface Flash {
 interface ViewState {
   page: Page;
   arrange: Arrange;
+  notHereArrange: Arrange; // 作用域页下面那块「库里没装在这里的」按集合还是按组分节，和技能库页的 arrange 分开记
   search: string;
   left: boolean;
   right: boolean;
@@ -110,6 +111,7 @@ function libraryState(): Pick<
 export const useView = create<ViewState>()(() => ({
   ...libraryState(),
   arrange: "collection",
+  notHereArrange: "collection",
   search: "",
   left: true,
   right: true,
@@ -126,6 +128,7 @@ let pickRound = 0;
 
 export const setSearch = (search: string) => set({ search });
 export const setArrange = (arrange: Arrange) => set((v) => (v.arrange === arrange ? {} : { arrange, jump: null }));
+export const setNotHereArrange = (notHereArrange: Arrange) => set({ notHereArrange });
 export const toggleLeft = () => set((v) => ({ left: !v.left }));
 export const toggleRight = () => set((v) => ({ right: !v.right }));
 export const toggleProject = (place: Place) => set((v) => ({ expanded: toggled(v.expanded, place) }));
@@ -297,14 +300,18 @@ export const endDrag = () => set({ drag: null });
 // 勾选的技能只留这一页还列着的(移除了的、项目页上卸载了的去掉),
 // 免得看不见的技能被带进下一次操作。
 export function reconcile(s: Snapshot) {
-  const { page, picked } = get();
+  const { page, picked, notHereArrange } = get();
   const resolved = resolvePage(s, page);
+  const resetNotHere = s.groups.length === 0 && notHereArrange !== "collection" ? { notHereArrange: "collection" as const } : {};
   if (!samePage(resolved, page)) {
     pickRound++;
-    set({ page: resolved, picked: new Set(), anchor: null });
+    set({ page: resolved, picked: new Set(), anchor: null, ...resetNotHere });
   } else if (picked.size) {
     const listed = pageSkills(s, resolved);
-    if ([...picked].some((id) => !listed.has(id))) set({ picked: new Set([...picked].filter((id) => listed.has(id))) });
+    if ([...picked].some((id) => !listed.has(id))) set({ picked: new Set([...picked].filter((id) => listed.has(id))), ...resetNotHere });
+    else if (resetNotHere.notHereArrange) set(resetNotHere);
+  } else if (resetNotHere.notHereArrange) {
+    set(resetNotHere);
   }
 }
 
@@ -319,8 +326,8 @@ export function useCurrentPage(): Page {
 export function usePageListing(): PageListing | undefined {
   const s = useLoadedSnapshot();
   const page = useCurrentPage();
-  const { arrange, search } = useView(useShallow((v) => ({ arrange: v.arrange, search: v.search })));
-  return useMemo(() => (s ? pageListing(s, page, arrange, search) : undefined), [s, page, arrange, search]);
+  const { arrange, notHereArrange, search } = useView(useShallow((v) => ({ arrange: v.arrange, notHereArrange: v.notHereArrange, search: v.search })));
+  return useMemo(() => (s ? pageListing(s, page, arrange, search, notHereArrange) : undefined), [s, page, arrange, notHereArrange, search]);
 }
 
 // useScopeDirectory 是作用域页的 Agent 目录;不在作用域页或还没读到时为 undefined。

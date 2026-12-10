@@ -138,13 +138,20 @@ describe("技能库页一行的状态", () => {
 describe("作用域页一行的状态", () => {
   const here: RowAt = { scope: scopeKey(at(claude, 1)) };
 
-  it("直接安装是常态，不写;只随组安装的写随哪个组", () => {
+  it("直接安装是常态，不写;只随组安装的写随哪个组;在已组安装的组节里不重复写这个组，另有直接安装或其他组时才写", () => {
     const x = skill(1, "pdf");
-    const groups = [{ id: 7, name: "文档", members: [1] }] as Group[];
+    const groups = [{ id: 7, name: "文档", members: [1] }, { id: 8, name: "前端", members: [1] }] as Group[];
     expect(scopeRow(snapshot({ skills: [x], skillScopes: [installed(1, at(claude, 1))] }), x, here)).toEqual({ alerts: [], plain: undefined });
     const s = snapshot({ skills: [x], groups, skillScopes: [installed(1, at(claude, 1), { direct: false, groups: [7] })] });
     expect(scopeRow(s, x, here).plain).toEqual({ text: "随「文档」安装" });
     expect(rowInstall(s, x, here).via).toEqual(["文档"]);
+    expect(scopeRow(s, x, { ...here, viaGroup: "文档" }).plain).toBeUndefined();
+    const both = snapshot({ skills: [x], groups, skillScopes: [installed(1, at(claude, 1), { direct: true, groups: [7] })] });
+    expect(scopeRow(both, x, { ...here, viaGroup: "文档" }).plain).toEqual({ text: "同时直接安装" });
+    const multi = snapshot({ skills: [x], groups, skillScopes: [installed(1, at(claude, 1), { direct: false, groups: [7, 8] })] });
+    expect(scopeRow(multi, x, { ...here, viaGroup: "文档" }).plain).toEqual({ text: "同时随「前端」安装" });
+    const all = snapshot({ skills: [x], groups, skillScopes: [installed(1, at(claude, 1), { direct: true, groups: [7, 8] })] });
+    expect(scopeRow(all, x, { ...here, viaGroup: "文档" }).plain).toEqual({ text: "同时直接安装 + 随「前端」安装" });
   });
 
   it("只说这一处：别处要重新安装的不算", () => {

@@ -1,5 +1,6 @@
-// 列表的分节：技能库页与作用域页都按集合或按组分节，作用域页另有未纳管技能与(项目里)来自全局的两节，以及下面那块没装在这里的。
-// 节标题可以收起;集合与组的节标题可以拖到右栏作用域(集合 = 把它的技能逐个直接安装，组 = 组安装),
+// 列表的分节：技能库页按集合或按组分节;作用域页上面按存在方式分节(已组安装的组、直接安装、不是 app 装的、不在技能库里、来自全局),
+// 下面没装在这里的按集合或按组分节。
+// 节标题可以收起;技能库页集合与组的节标题可以拖到右栏作用域(集合 = 把它的技能逐个直接安装，组 = 组安装),
 // 拖到同类的节标题上调整先后;组的节标题也接受技能与集合(加入该组)。
 // 节标题上只常驻名字、统计和要处理的事(集合的更新、来源里的新技能，组安装于哪些作用域);关系图、看来源里的其他技能、历史、
 // 组的重命名与删除这类不常用的收在标题右边的「⋯」里，右键节标题是同一个菜单。
@@ -11,14 +12,14 @@ import { useT } from "@/lib/i18n";
 import { useSnapshot } from "@/lib/library";
 import { sourceChanges } from "@/lib/source-state";
 import { collectionSkills, isLocal, revisionSummary, revisionText, sourceLabel } from "@/lib/source";
-import { placeOf, scopeKey } from "@/lib/scope";
+import { parseScope, placeOf, scopeKey, type ScopeKey } from "@/lib/scope";
 import { scopeLabel } from "@/lib/places";
-import { skillScopesOf } from "@/lib/installs";
+import { groupInstallIn, skillScopesOf } from "@/lib/installs";
 import { wslTitle } from "@/lib/paths";
 import { cn } from "@/lib/utils";
 import { toggleSection, toggleUnfolded, useView } from "@/lib/view";
 import { notInterested, previewNewSkills } from "@/features/fetch/preview";
-import { uninstallGroup } from "@/features/install/install";
+import { installGroup, uninstallGroup } from "@/features/install/install";
 import { openUpdate } from "@/features/update/update-dialog";
 import { rereadDirectory } from "@/features/update/update";
 import { Button } from "@/components/ui/button";
@@ -144,22 +145,18 @@ function UseCounts({ skills }: { skills: Skill[] }) {
   return <Counts>{t.inUse(inUse(s, skills).length, skills.length)}</Counts>;
 }
 
-// CollectionSection 是集合的一节。标题：来源、在用几个(作用域页给 count,写装在这里几个)、来源版本与有变化的个数，有更新时右边是「更新」,
+// CollectionSection 是技能库页集合的一节。标题：来源、在用几个、来源版本与有变化的个数，有更新时右边是「更新」,
 // 本地目录来源的目录里有改过的技能时右边是「重新读取」;
-// 「⋯」里是关系图(技能库页)、看来源里的其他技能与历史。标题可以整个拖到作用域，也接受拖来的集合(调整先后);标题下面是来源里新发布的技能。
+// 「⋯」里是关系图、看来源里的其他技能与历史。标题可以整个拖到作用域，也接受拖来的集合(调整先后);标题下面是来源里新发布的技能。
 export function CollectionSection({
   id,
   collection,
-  count,
   pick,
-  showGraph = false,
   children,
 }: {
   id: string;
   collection: Collection;
-  count?: string;
   pick: SkillID[];
-  showGraph?: boolean;
   children: React.ReactNode;
 }) {
   const s = useSnapshot();
@@ -182,7 +179,7 @@ export function CollectionSection({
     deleted ? t.drawer.deletedCount(deleted) : "",
     edited ? t.list.localChangedCount(edited) : "",
   ].filter(Boolean);
-  const menu = useCollectionMenu(collection, { graph: showGraph });
+  const menu = useCollectionMenu(collection, { graph: true });
   const head = (
     <>
       <span
@@ -197,7 +194,7 @@ export function CollectionSection({
         </b>
         {local && <WSLBadge path={collection.source.label} />}
       </span>
-      {count ? <Counts>{count}</Counts> : <UseCounts skills={skills} />}
+      <UseCounts skills={skills} />
       <span className="min-w-0 grow shrink-[100] truncate text-caption text-muted-foreground" title={facts.join(" · ")}>
         {facts.join(" · ")}
       </span>
@@ -249,21 +246,17 @@ function CollectionNews({ collection }: { collection: Collection }) {
   );
 }
 
-// GroupSection 是组的一节。标题：组名、几个技能(作用域页给 count,写装在这里几个)、组安装于哪些作用域(可以卸载);
-// 「⋯」里是关系图(技能库页)、重命名与删除。标题可以整组拖到作用域(组安装),也接受技能与集合(加入该组)、拖来的组(调整先后)。
+// GroupSection 是技能库页组的一节。标题：组名、几个技能、组安装于哪些作用域(可以卸载);
+// 「⋯」里是关系图、重命名与删除。标题可以整组拖到作用域(组安装),也接受技能与集合(加入该组)、拖来的组(调整先后)。
 export function GroupSection({
   id,
   group,
-  count,
   pick,
-  showGraph = false,
   children,
 }: {
   id: string;
   group: Group;
-  count?: string;
   pick: SkillID[];
-  showGraph?: boolean;
   children: React.ReactNode;
 }) {
   const s = useSnapshot();
@@ -272,7 +265,7 @@ export function GroupSection({
   const t = useT();
   const scopes = s.groupInstalls.filter((a) => a.group_id === group.id).map((a) => a.scope);
   const size = group.members?.length ?? 0;
-  const menu = useGroupMenu(group, { graph: showGraph });
+  const menu = useGroupMenu(group, { graph: true });
   const head = (
     <>
       <span
@@ -284,7 +277,7 @@ export function GroupSection({
       >
         <b className="section-name truncate text-heading">{group.name}</b>
       </span>
-      <Counts>{count ?? t.list.skillCount(size)}</Counts>
+      <Counts>{t.list.skillCount(size)}</Counts>
       <span className="inline-flex min-w-0 grow shrink-[100] items-center gap-1 self-center overflow-hidden text-caption whitespace-nowrap text-muted-foreground">
         {scopes.length ? (
           <>
@@ -310,7 +303,69 @@ export function GroupSection({
   );
 }
 
-// PlainHead 是不能拖的节标题：没有来源、没有归组、作用域页的未纳管技能与来自全局、作用域页下面那块(没装在这里的)的各节、项目页的各个 Agent。
+// ScopeGroupSection 是作用域页里「已组安装的组」的一节：只关注这个作用域本身——写明组名、在这个作用域的组安装成员数，
+// 右边直接提供卸载这个作用域的组安装(有成员没装上且项目在本机时也提供补齐成员);节标题同样接受拖来的技能与集合(加入该组并自动装到这里)。
+export function ScopeGroupSection({
+  id,
+  group,
+  scope,
+  installed,
+  pick,
+  missingProject = false,
+  children,
+}: {
+  id: string;
+  group: Group;
+  scope: ScopeKey;
+  installed: number;
+  pick: SkillID[];
+  missingProject?: boolean;
+  children: React.ReactNode;
+}) {
+  const s = useSnapshot();
+  const drop = useGroupDrop(group.id);
+  const t = useT().list;
+  const sc = parseScope(scope);
+  const target = groupInstallIn(s, group, scope) ?? sc;
+  const size = group.members?.length ?? 0;
+  const head = (
+    <>
+      <b className="section-name truncate text-heading">{group.name}</b>
+      <Counts>{t.groupInstalledHere(installed, size)}</Counts>
+    </>
+  );
+  const actions = (
+    <>
+      {installed < size && !missingProject && (
+        <Button variant="ghost" className="scope-group-fill shrink-0" title={t.scopeGroupInstallMissingTitle} onClick={() => void installGroup(group.id, target)}>
+          {t.scopeGroupInstallMissing}
+        </Button>
+      )}
+      <Button
+        variant="ghost"
+        className="scope-group-uninstall shrink-0"
+        title={t.uninstallGroupHere}
+        onClick={() => void uninstallGroup(group.id, target)}
+      >
+        {t.scopeGroupUninstall}
+      </Button>
+    </>
+  );
+  return (
+    <Section
+      id={id}
+      icon={<Icon name="layers" className="size-3.5 shrink-0 text-muted-foreground" />}
+      pick={pick}
+      head={head}
+      actions={actions}
+      headProps={drop}
+    >
+      {children}
+    </Section>
+  );
+}
+
+// PlainHead 是不能拖的节标题：没有来源、没有归组、作用域页的直接安装/不是 app 装的/未纳管技能/来自全局、作用域页下面那块(没装在这里的)的各节、项目页的各个 Agent。
 // 图标交给 Section 的 icon,画在勾选框那一列。
 export function PlainHead({ name, count, title }: { name: string; count: React.ReactNode; title?: string }) {
   return (

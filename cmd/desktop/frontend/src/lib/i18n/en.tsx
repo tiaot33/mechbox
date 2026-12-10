@@ -856,6 +856,8 @@ export const en = {
     installDirect: "Install directly in this Scope",
     hereState: (direct: boolean, via: string[]) =>
       [direct ? "Direct install" : "", via.length ? `via ${quoted(via)}` : ""].filter(Boolean).join(" + "),
+    hereStateAlso: (direct: boolean, via: string[]) =>
+      `Also ${[direct ? "installed directly" : "", via.length ? `via ${quoted(via)}` : ""].filter(Boolean).join(" + ")}`,
     notInstalled: "Not installed",
     fromGlobal: "From global",
     notInLibraryTitle:
@@ -939,7 +941,6 @@ export const en = {
     hideNotHere: "Hide the ones not installed here",
     notHereBlock: (names: string[], more: boolean) =>
       `${count(names.length, more ? "more skill" : "skill")} in the Library not installed here: ${firstNames(names)}`,
-    hereCount: (n: number) => `${n} installed here`,
     groupOnly: (name: string, via: string[]) =>
       via.length > 1
         ? `“${name}” is installed via ${quoted(via)}. To stop using it here, uninstall those Groups' Group installs here, or remove it from those Groups.`
@@ -964,6 +965,19 @@ export const en = {
     scopeSeesProject: (agent: string, project: string, n: number) => `${agent}'s directory in ${project} has ${count(n, "skill")}`,
     sectionGlobal: "From global",
     sectionGlobalTitle: "In a project, the Agent also sees the skills installed globally; open the global Scope to change them",
+    sectionDirect: "Direct installs",
+    sectionDirectTitle: "Skills installed directly in this Scope; use the switch to turn them on or off",
+    sectionSharedGroup: "Group installed via shared folder",
+    sectionSharedGroupTitle:
+      "These skills were installed through a Group on another Agent that shares the same directory; uninstall that Group install to stop using them here",
+    sectionIdentical: "Not installed by the app",
+    sectionIdenticalTitle:
+      "These folders match a skill in the Library, but weren't installed by Mechbox (for example, committed in the project repo or symlinked outside Agent directories). Click “Fetch” to let the app manage them; they work the same if you leave them",
+    scopeGroupUninstall: "Uninstall Group",
+    scopeGroupInstallMissing: "Install missing",
+    scopeGroupInstallMissingTitle: "Run this Group install again to install members that aren't here yet",
+    scopeGroupNoMembersHere: "None of this Group's skills are installed here yet—they may have been skipped because a same-named folder was already there. Click “Install missing” above to try again.",
+    scopeGroupMissingProject: "This project's directory isn't on this machine, so this Group's skills can't be installed right now; relocate the project first.",
     nothingHere: "Nothing is installed here yet. Expand the Library's skills not installed here below and turn one on, or drag a skill, Group, or Collection onto this row on the right.",
     projectHas: (project: string, n: number) => `${project} has ${count(n, "skill")}`,
     projectDirectory: "Project directory",
