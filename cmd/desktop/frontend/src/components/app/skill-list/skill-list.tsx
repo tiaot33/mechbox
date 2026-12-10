@@ -1,8 +1,9 @@
 // 中间：五种页面，各回答一个问题，长得也不一样。
 // - 技能库(我有什么):永远是全部，按集合或按组分节;左栏点集合、组只是跳到那一节。
 // - 更新(要处理的事):每个有要处理的更新的集合一行，下面是要处理的技能。
-// - 作用域(Agent 在这里看得到什么):分上下两块。上面是 Agent 在这里看得到的：装在这里的库里的技能(和技能库页一样按集合或按组分节)、
-//   未纳管技能，以及项目里来自全局的;下面是库里没装在这里的技能，整块默认折成一行，点开同样按集合或按组分节。
+// - 作用域(Agent 在这里看得到什么):分上下两块。上面是 Agent 在这里看得到的，按在本作用域的存在方式分节：
+//   已组安装的组、直接安装、不是 app 装的、不在技能库里(未纳管技能)，以及项目里来自全局的;
+//   下面是库里没装在这里的技能，整块默认折成一行，点开后可独立切换按集合或按组分节。
 // - 项目(这个项目里各 Agent 装了什么):每个装了技能的 Agent 一节，列出装在这里的技能与未纳管技能。
 // - 关系图(这些技能之间谁提到谁):一个集合或组的技能画成一张图，见 mention-graph。
 // 搜索只在当前页里找，顶上写出搜的是什么、几个结果。
@@ -12,13 +13,13 @@ import { useSnapshot } from "@/lib/library";
 import { cn } from "@/lib/utils";
 import { agentNameIn, mergedFolderNote, scopeLabel } from "@/lib/places";
 import { parseScope, placeOf, type ScopeKey } from "@/lib/scope";
-import { sectionKey, type PageListing, type SkillSection } from "@/lib/pages";
+import { sectionKey, type PageListing, type ScopeHereSection, type SkillSection } from "@/lib/pages";
 import { sourceLabel } from "@/lib/source";
 import { updatableCollections } from "@/lib/source-state";
 import { fetchable } from "@/lib/unmanaged";
 import { isSearchingAny, retryAllFoundSources, useSearchingSources } from "@/lib/found-sources";
 import { ui } from "@/lib/ui";
-import { closeDrawer, doneRestoreScroll, openScope, setArrange, toggleUnfolded, usePageListing, useScopeDirectory, useView } from "@/lib/view";
+import { closeDrawer, doneRestoreScroll, openScope, setArrange, setNotHereArrange, toggleUnfolded, usePageListing, useScopeDirectory, useView } from "@/lib/view";
 import { MentionGraphPage } from "@/components/app/mention-graph/mention-graph";
 import { SearchLine } from "./search-line";
 import { openFetch } from "@/features/fetch/fetch-dialog";
@@ -32,7 +33,7 @@ import { PlaceAgentMark } from "@/components/app/parts";
 import { ProjectSummary, ScopeSummary } from "./heads";
 import { PickBar } from "./pick-bar";
 import { nameIndent, nameIndentVars, pickColumn, SkillRow, UnmanagedRow, UpdateSkillRow } from "./rows";
-import { CollectionSection, GroupSection, PlainHead, Section, SkillRows } from "./sections";
+import { CollectionSection, GroupSection, PlainHead, ScopeGroupSection, Section, SkillRows } from "./sections";
 import { UpdatesHead } from "./updates-head";
 import { flash } from "./flash";
 import { useSameNameCopies } from "./same-name";
@@ -149,8 +150,8 @@ function AllSkills({ sections }: { sections: SkillSection[] }) {
   );
 }
 
-// ArrangeBar 切换按集合或按组分节，技能库页和作用域页共用一个设置。
-function ArrangeBar({ children }: { children?: React.ReactNode }) {
+// ArrangeBar 切换技能库页按集合或按组分节。
+function ArrangeBar() {
   const arrange = useView((v) => v.arrange);
   const t = useT().list;
   return (
@@ -165,14 +166,12 @@ function ArrangeBar({ children }: { children?: React.ReactNode }) {
           { value: "group", label: t.arrangeGroup, title: t.arrangeGroupTitle },
         ]}
       />
-      {children}
     </div>
   );
 }
 
-// SkillSectionView 是一节。技能库页(没有 scope)的节里装了的在前、没装的折起来;作用域页(有 scope)的行带开关、不折:
-// 上面那块的节只有装在这里的，节标题写装在这里几个;下面那块(notHere)的节只有没装在这里的，节标题只写名字和个数。
-// 节标题上的勾选框勾这一节列出的技能。
+// SkillSectionView 是一节。技能库页(没有 scope)的节里装了的在前、没装的折起来;作用域页下面那块(notHere)的行带开关、不折，
+// 节标题只写名字和个数。节标题上的勾选框勾这一节列出的技能。
 function SkillSectionView({ section, scope, notHere = false }: { section: SkillSection; scope?: ScopeKey; notHere?: boolean }) {
   const s = useSnapshot();
   const t = useT().list;
@@ -191,25 +190,24 @@ function SkillSectionView({ section, scope, notHere = false }: { section: SkillS
   // 下面那块的节与"没有来源" / "没有归组"用不能拖的节标题。
   if (notHere || section.kind === "rest") {
     const look = sectionLook(s, t, section, section.key === sectionKey("rest", "collection", scope, notHere));
-    const count = notHere ? section.all.length : scope ? t.hereCount(section.all.length) : section.skills.length;
+    const count = notHere ? section.all.length : section.skills.length;
     return (
       <Section id={section.key} icon={look.icon} pick={pick} head={<PlainHead name={look.name} title={look.title} count={count} />}>
         {rows}
       </Section>
     );
   }
-  const count = scope ? t.hereCount(section.all.length) : undefined;
   if (section.kind === "collection") {
     const c = s.collections.find((x) => x.id === section.id)!;
     return (
-      <CollectionSection id={section.key} collection={c} count={count} pick={pick} showGraph={!scope}>
+      <CollectionSection id={section.key} collection={c} pick={pick}>
         {rows}
       </CollectionSection>
     );
   }
   const g = s.groups.find((x) => x.id === section.id)!;
   return (
-    <GroupSection id={section.key} group={g} count={count} pick={pick} showGraph={!scope}>
+    <GroupSection id={section.key} group={g} pick={pick}>
       {section.skills.length ? (
         rows
       ) : (
@@ -219,6 +217,63 @@ function SkillSectionView({ section, scope, notHere = false }: { section: SkillS
         </EmptyRows>
       )}
     </GroupSection>
+  );
+}
+
+// ScopeHereSectionView 是作用域页上面那块的一节：已组安装的组、直接安装、不是 app 装的。
+function ScopeHereSectionView({ section, scope, missingProject }: { section: ScopeHereSection; scope: ScopeKey; missingProject: boolean }) {
+  const t = useT().list;
+  const pick = section.skills.map((x) => x.id);
+  if (section.kind === "group") {
+    const size = section.group.members?.length ?? 0;
+    return (
+      <ScopeGroupSection
+        id={section.key}
+        group={section.group}
+        scope={scope}
+        installed={section.all.length}
+        pick={pick}
+        missingProject={missingProject}
+      >
+        {section.skills.length ? (
+          section.skills.map((skill) => (
+            <SkillRow
+              key={skill.id}
+              skill={skill}
+              scope={scope}
+              showSource
+              hideGroup={section.group.id}
+              viaGroup={section.group.name}
+            />
+          ))
+        ) : size === 0 ? (
+          <EmptyRows>
+            <b className="mr-1.5 font-semibold text-foreground-secondary">{t.emptyGroup}</b>
+            {t.emptyGroupHint}
+          </EmptyRows>
+        ) : (
+          <EmptyRows>{missingProject ? t.scopeGroupMissingProject : t.scopeGroupNoMembersHere}</EmptyRows>
+        )}
+      </ScopeGroupSection>
+    );
+  }
+  const meta =
+    section.kind === "sharedGroup"
+      ? { icon: "layers" as const, name: t.sectionSharedGroup, title: t.sectionSharedGroupTitle }
+      : section.kind === "identical"
+        ? { icon: "folder" as const, name: t.sectionIdentical, title: t.sectionIdenticalTitle }
+        : { icon: "bolt" as const, name: t.sectionDirect, title: t.sectionDirectTitle };
+  return (
+    <Section
+      id={section.key}
+      icon={<Icon name={meta.icon} className="size-3.5 text-muted-foreground" />}
+      pick={pick}
+      head={<PlainHead name={meta.name} title={meta.title} count={section.all.length} />}
+    >
+      {section.skills.map((skill) => (
+        <SkillRow key={skill.id} skill={skill} scope={scope} showSource />
+      ))}
+    </Section>
   );
 }
 
@@ -260,7 +315,9 @@ function ScopePage({ listing: page }: { listing: Extract<PageListing, { kind: "s
   const directory = useScopeDirectory();
   const t = useT().list;
   const { scope, listing: l } = page;
-  const project = placeOf(parseScope(scope)) !== 0;
+  const sc = parseScope(scope);
+  const project = placeOf(sc) !== 0;
+  const missingProject = !!(sc.project_id && s.projects.some((p) => p.id === sc.project_id && p.missing));
   const global = l.global.length + l.globalUnmanaged.length;
   const inUse = l.hereSections.length > 0 || l.hereUnmanaged.length > 0 || (project && global > 0);
   const empty = !inUse && !l.notHereSkills.length;
@@ -278,18 +335,14 @@ function ScopePage({ listing: page }: { listing: Extract<PageListing, { kind: "s
   return (
     <>
       <ScopeSummary scope={scope} directory={directory} here={page.total} global={page.global} />
-      {(l.hereSections.length > 0 || l.notHereSkills.length > 0) && (
-        <div className="mt-2.5">
-          <ArrangeBar>
-            {!search && !l.hereCount && !l.hereUnmanaged.length && <span className="min-w-0 text-caption text-muted-foreground">{t.nothingHere}</span>}
-          </ArrangeBar>
-        </div>
+      {!search && !l.hereSections.length && !l.hereUnmanaged.length && l.notHereSkills.length > 0 && (
+        <p className={cn("mt-2.5 pr-3 text-caption text-muted-foreground", nameIndent)}>{t.nothingHere}</p>
       )}
       {/* 上面：Agent 在这里看得到的。块里第一节没有上边距，由块自己补上。 */}
       {inUse && (
-        <div className="in-use mt-1">
+        <div className="in-use mt-2.5">
           {l.hereSections.map((x) => (
-            <SkillSectionView key={x.key} section={x} scope={scope} />
+            <ScopeHereSectionView key={x.key} section={x} scope={scope} missingProject={missingProject} />
           ))}
           {l.hereUnmanaged.length > 0 && (
             <Section
@@ -357,28 +410,43 @@ function ScopePage({ listing: page }: { listing: Extract<PageListing, { kind: "s
 }
 
 // NotHere 是作用域页下面那块：库里没装在这里的技能。上面一条分隔，整块默认折成一行，写出个数和前几个名字;
-// 点开按集合或按组分节。展开状态按作用域分开记;搜索时展开，搜到的行都看得见。
+// 点开按集合或按组分节（独立的局部切换，不和技能库页共用）。展开状态按作用域分开记;搜索时展开，搜到的行都看得见。
 function NotHere({ scope, listing: l, more }: { scope: ScopeKey; listing: Extract<PageListing, { kind: "scope" }>["listing"]; more: boolean }) {
+  const s = useSnapshot();
   const t = useT().list;
   const id = `${scope}:not-here`;
   const searching = useView((v) => !!v.search.trim());
   const unfolded = useView((v) => v.unfolded.has(id)) || searching;
+  const notHereArrange = useView((v) => v.notHereArrange);
   const names = l.notHereSkills.map((x) => x.name);
   return (
     <div className="not-here mt-3 border-t border-row-line pt-1">
-      <button
-        type="button"
-        className="not-installed-fold not-here-fold flex h-8 w-full min-w-0 items-center gap-4 rounded-control px-3 text-left text-body text-muted-foreground hover:bg-fill hover:text-foreground"
-        aria-expanded={unfolded}
-        disabled={searching}
-        onClick={() => toggleUnfolded(id)}
-      >
-        {/* 箭头在勾选框那一列，文字和上面各节的名字在同一条线上。 */}
-        <span className={cn("flex shrink-0 justify-center", pickColumn)}>
-          <Icon name="chev" className={cn("size-2.5 transition-transform", unfolded && "rotate-90")} />
-        </span>
-        <span className="ml-[calc(var(--name-indent)-42px)] truncate">{unfolded && !searching ? t.hideNotHere : t.notHereBlock(names, more)}</span>
-      </button>
+      <div className="flex min-w-0 items-center gap-2">
+        <button
+          type="button"
+          className="not-installed-fold not-here-fold flex h-8 min-w-0 flex-1 items-center gap-4 rounded-control px-3 text-left text-body text-muted-foreground hover:bg-fill hover:text-foreground"
+          aria-expanded={unfolded}
+          disabled={searching}
+          onClick={() => toggleUnfolded(id)}
+        >
+          {/* 箭头在勾选框那一列，文字和上面各节的名字在同一条线上。 */}
+          <span className={cn("flex shrink-0 justify-center", pickColumn)}>
+            <Icon name="chev" className={cn("size-2.5 transition-transform", unfolded && "rotate-90")} />
+          </span>
+          <span className="ml-[calc(var(--name-indent)-42px)] truncate">{unfolded && !searching ? t.hideNotHere : t.notHereBlock(names, more)}</span>
+        </button>
+        {unfolded && s.groups.length > 0 && (
+          <Segmented
+            className="not-here-arrange-seg mr-3 shrink-0"
+            value={notHereArrange}
+            onChange={setNotHereArrange}
+            options={[
+              { value: "collection", label: t.arrangeCollection, title: t.arrangeCollectionTitle },
+              { value: "group", label: t.arrangeGroup, title: t.arrangeGroupTitle },
+            ]}
+          />
+        )}
+      </div>
       {unfolded &&
         l.notHereSections.map((x) => (
           <SkillSectionView key={x.key} section={x} scope={scope} notHere />

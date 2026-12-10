@@ -5,6 +5,8 @@ import {
   SourceType,
   type Agent,
   type Collection,
+  type Group,
+  type GroupInstall,
   type Skill,
   type SkillScopeInspection,
   type UnmanagedSkill,
@@ -14,8 +16,10 @@ import { pageListing, pageSkills, pickRange, projectAgents, projectScopes, proje
 
 const collection = (id: number, label: string, skills: number[] = []) => ({ id, skills, source: { type: SourceType.SourceGitHub, label } }) as Collection;
 const snapshot = (s: Partial<Snapshot>) =>
-  ({ collections: [], groups: [], skills: [], skillScopes: [], unmanaged: [], agents: [], projects: [], info: { home_dir: "/home" }, ...s }) as unknown as Snapshot;
+  ({ collections: [], groups: [], groupInstalls: [], skills: [], skillScopes: [], unmanaged: [], agents: [], projects: [], info: { home_dir: "/home" }, ...s }) as unknown as Snapshot;
 const skill = (id: number, name: string, label: string) => ({ id, name, source: { type: SourceType.SourceGitHub, label } }) as Skill;
+const group = (id: number, name: string, members: number[] = []) => ({ id, name, members }) as Group;
+const groupInstall = (group_id: number, agent: string, project_id?: number) => ({ group_id, scope: where(agent, project_id) }) as GroupInstall;
 const agent = (code: string, projectDir: string) => ({ code, name: code, project_directories: [projectDir], detected: true }) as Agent;
 const where = (agent: string, project_id?: number) =>
   project_id ? { kind: ScopeKind.ScopeProject, agent, project_id } : { kind: ScopeKind.ScopeGlobal, agent };
@@ -33,8 +37,8 @@ describe("sortSkills", () => {
 });
 
 // scopeListing 是作用域页要列的：经 pageListing 取。
-function scopeListing(s: Snapshot, scope: string, arrange: Arrange, search: string) {
-  const page = pageListing(s, { kind: "scope", scope }, arrange, search);
+function scopeListing(s: Snapshot, scope: string, arrange: Arrange, search: string, notHereArrange?: Arrange) {
+  const page = pageListing(s, { kind: "scope", scope }, arrange, search, notHereArrange);
   if (page.kind !== "scope") throw new Error("不是作用域页");
   return page.listing;
 }
@@ -50,34 +54,57 @@ describe("作用域页列什么", () => {
 
   const ids = (x: { id: number }[]) => x.map((k) => k.id);
 
-  it("分成上下两块：装在这里的与没装在这里的各自按集合分节，来自全局的不在两块里", () => {
+  it("分成上下两块：上面按存在方式分节(直接安装按技能名排)，下面没装在这里的按集合分节，来自全局的不在两块里", () => {
     const l = scopeListing(s, "claude-code@1", "collection", "");
-    expect(ids(l.hereSections)).toEqual([2, 3]);
-    expect(l.hereSections.map((x) => ids(x.skills))).toEqual([[20], [30]]);
+    expect(l.hereSections.map((x) => x.kind)).toEqual(["direct"]);
+    expect(l.hereSections.map((x) => ids(x.skills))).toEqual([[20, 30]]);
     expect(ids(l.global)).toEqual([10]);
     expect(ids(l.notHereSections)).toEqual([1, 3]);
     expect(l.notHereSkills.map((x) => x.name)).toEqual(["a2", "c2"]);
     expect(l.hereCount).toBe(2);
   });
 
-  it("同一个集合在两块里各是一节，身份不同", () => {
-    const l = scopeListing(s, "claude-code@1", "collection", "");
-    const [here, notHere] = [l.hereSections.find((x) => x.id === 3)!, l.notHereSections.find((x) => x.id === 3)!];
-    expect(here.key).not.toBe(notHere.key);
+  it("只把本作用域实际组安装的组分成组节；库里其他未在此组安装的组不会切碎单独安装的技能", () => {
+    const grouped = snapshot({
+      ...s,
+      groups: [group(1, "前端", [20]), group(2, "调试", [30]), group(3, "空组", [])],
+      groupInstalls: [groupInstall(1, "claude-code", 1), groupInstall(3, "claude-code", 1)],
+    });
+    const l = scopeListing(grouped, "claude-code@1", "group", "", "collection");
+    // 只有 1(前端) 和 3(空组) 在这里组安装；2(调试) 没在这里组安装，所以 30 归入直接安装，不受技能库页 arrange="group" 影响。
+    expect(l.hereSections.map((x) => (x.kind === "group" ? `group:${x.group.id}` : x.kind))).toEqual(["group:1", "group:3", "direct"]);
+    expect(l.hereSections.map((x) => ids(x.skills))).toEqual([[20], [], [30]]);
+    expect(l.hereCount).toBe(2);
+    // 下面没装在这里的按自己的 notHereArrange="collection" 分节，不跟技能库页的 arrange="group" 走。
+    expect(l.notHereSections.map((x) => x.kind)).toEqual(["collection", "collection"]);
+  });
+
+  it("技能同时属于两个已组安装的组时，两节都出现，但不重复计入 hereCount，也不再出现在直接安装里", () => {
+    const dual = snapshot({
+      ...s,
+      groups: [group(1, "甲", [20]), group(2, "乙", [20, 30])],
+      groupInstalls: [groupInstall(1, "claude-code", 1), groupInstall(2, "claude-code", 1)],
+    });
+    const l = scopeListing(dual, "claude-code@1", "collection", "");
+    expect(l.hereSections.map((x) => (x.kind === "group" ? x.group.id : x.kind))).toEqual([1, 2]);
+    expect(l.hereSections.map((x) => ids(x.skills))).toEqual([[20], [20, 30]]);
+    expect(l.hereCount).toBe(2);
   });
 
   it("全局作用域没有来自全局的", () => {
     const l = scopeListing(s, "claude-code@0", "collection", "");
-    expect(ids(l.hereSections)).toEqual([1]);
+    expect(l.hereSections.map((x) => x.kind)).toEqual(["direct"]);
+    expect(l.hereSections.map((x) => ids(x.skills))).toEqual([[10]]);
     expect(ids(l.notHereSections)).toEqual([1, 2, 3]);
     expect(l.global).toEqual([]);
   });
 
-  it("和库里某个技能一样的未纳管文件夹就是那个技能：列在上面库里的技能里，不进不在技能库里", () => {
+  it("和库里某个技能一样的未纳管文件夹就是那个技能：列在上面的「不是 app 装的」一节里，不进不在技能库里", () => {
     const copy = { ...unmanaged("a2", "claude-code", 1), skill_id: 11, version_id: 1 };
     const other = unmanaged("mine", "claude-code", 1);
     const l = scopeListing({ ...s, unmanaged: [copy, other] }, "claude-code@1", "collection", "");
-    expect(l.hereSections.map((x) => ids(x.skills))).toEqual([[11], [20], [30]]);
+    expect(l.hereSections.map((x) => x.kind)).toEqual(["direct", "identical"]);
+    expect(l.hereSections.map((x) => ids(x.skills))).toEqual([[20, 30], [11]]);
     expect(l.hereUnmanaged.map((u) => u.name)).toEqual(["mine"]);
     expect(l.notHereSkills.map((x) => x.name)).toEqual(["c2"]);
     expect(l.hereCount).toBe(3);
@@ -100,11 +127,42 @@ describe("作用域页列什么", () => {
     expect(page.kind === "scope" && [page.total, page.global]).toEqual([4, 2]);
   });
 
-  it("搜索时两块都只留匹配的", () => {
-    const l = scopeListing(s, "claude-code@1", "collection", "2");
+  it("搜索时两块都只留匹配的，空的已组安装组节也会收起", () => {
+    const grouped = snapshot({
+      ...s,
+      groups: [group(1, "空组", [])],
+      groupInstalls: [groupInstall(1, "claude-code", 1)],
+    });
+    const l = scopeListing(grouped, "claude-code@1", "collection", "2");
     expect(l.hereSections).toEqual([]);
     expect(ids(l.notHereSections)).toEqual([1, 3]);
     expect(l.hereCount).toBe(0);
+  });
+
+  it("库里没有任何组时，没装在这里的即使记为按组也退回按集合分节", () => {
+    const l = scopeListing(s, "claude-code@1", "group", "", "group");
+    expect(l.notHereSections.map((x) => x.kind)).toEqual(["collection", "collection"]);
+    expect(ids(l.notHereSections)).toEqual([1, 3]);
+  });
+
+  it("共用目录但不合并的 Agent 上，只由对方组安装带进来的技能归入共用目录的组安装，不混进直接安装", () => {
+    const shared = snapshot({
+      ...s,
+      agents: [
+        agent("codex", ".agents/skills"),
+        { ...agent("cursor", ".agents/skills"), project_directories: [".agents/skills", ".cursor/skills"] },
+      ],
+      groups: [group(1, "前端", [20, 30])],
+      groupInstalls: [groupInstall(1, "codex", 1)],
+      skillScopes: [
+        { ...installed(20, "cursor", 1), direct: false, shared_only: true, groups: [1] } as SkillScopeInspection,
+        { ...installed(30, "cursor", 1), direct: true, groups: [1] } as SkillScopeInspection,
+      ],
+    });
+    const l = scopeListing(shared, "cursor@1", "collection", "");
+    expect(l.hereSections.map((x) => x.kind)).toEqual(["direct", "sharedGroup"]);
+    expect(l.hereSections.map((x) => ids(x.skills))).toEqual([[30], [20]]);
+    expect(l.hereCount).toBe(2);
   });
 });
 

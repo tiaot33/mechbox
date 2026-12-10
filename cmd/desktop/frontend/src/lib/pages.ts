@@ -2,11 +2,11 @@
 // 主界面中间有五种页面：技能库(我有什么)、更新(要处理的事)、作用域(Agent 在这里看得到什么)、
 // 项目(这个项目里各 Agent 装了什么)，以及一个集合或组的关系图(这些技能之间谁提到谁)。
 // 集合和组不是筛选，是技能库页里的分节;左栏点它们只是跳到那一节，关系图从节标题或左栏右键菜单打开。
-// 集合与组的先后由技能库给出(ListCollections / ListGroups 按用户拖出来的先后列出),左栏、技能库页与作用域页的分节、
-// 更新列表、作用域摘要里的组都直接按快照里的顺序。
-import type { Agent, AgentCode, CollectionID, GroupID, ProjectID, Scope, Skill, SkillID, UnmanagedSkill } from "@bindings/internal/library";
+// 集合与组的先后由技能库给出(ListCollections / ListGroups 按用户拖出来的先后列出),左栏、技能库页、
+// 更新列表、作用域页已组安装的组、没装在这里的技能与作用域摘要里的组都直接按快照里的顺序。
+import type { Agent, AgentCode, CollectionID, Group, GroupID, ProjectID, Scope, Skill, SkillID, UnmanagedSkill } from "@bindings/internal/library";
 import { messages } from "./i18n";
-import { placesIn } from "./installs";
+import { groupInstallIn, placesAt, placesIn } from "./installs";
 import type { Snapshot } from "./library";
 import { globalScopesSeenFrom, mergeAgents, scopeLabel } from "./places";
 import { parseScope, placeOf, projectName, scopeKey, scopeOf, type Place, type ScopeKey } from "./scope";
@@ -27,7 +27,7 @@ export type Page =
   | { kind: "project"; project: ProjectID }
   | { kind: "graph"; set: GraphSet };
 
-// Arrange 是技能库页与作用域页按什么分节。
+// Arrange 是按集合或按组分节（技能库页与作用域页下面那块「没装在这里的」各记各的）。
 export type Arrange = "collection" | "group";
 
 export function samePage(a: Page, b: Page): boolean {
@@ -99,6 +99,19 @@ export function sortSkills(s: Snapshot, skills: Skill[]): Skill[] {
   );
 }
 
+// sortSkillsByName 按技能名排序（同名的再按来源先后与最近变化时间），用于作用域页不按来源分节的列表。
+function sortSkillsByName(s: Snapshot, skills: Skill[]): Skill[] {
+  const at = new Map(s.collections.map((c, i) => [c.id, i]));
+  const source = (x: Skill) => (noSource(x.source) ? Infinity : (at.get(x.collection_id) ?? s.collections.length));
+  const time = (x: Skill) => changedAt(x)?.getTime() ?? 0;
+  return [...skills].sort(
+    (a, b) =>
+      collator.compare(a.name, b.name) ||
+      source(a) - source(b) ||
+      time(b) - time(a),
+  );
+}
+
 // ---------- 技能库页的分节 ----------
 
 // sectionKey 是一节的身份：收起、展开"没装的"、左栏跳转都按它。作用域页的节带上作用域，收起、展开各作用域分开记，
@@ -159,13 +172,25 @@ function arrangeSkills(
 
 // ---------- 作用域页 ----------
 
-// ScopeListing 是作用域页要列的，分上下两块。上面是 Agent 在这里看得到的：装在这里的库里的技能按集合或组分节(hereSections)、
+// ScopeHereSection 是作用域页上面那块（Agent 在这里看得到的库里的技能）的一节，按在本作用域的存在方式分：
+// - group: 本作用域已组安装的组，列出装在这里的成员（含同时有直接安装的）；不搜索时即使还没有成员装在这里也列出来，看得见已组安装并能卸载。
+// - direct: 直接安装在这里且不在上面任何已组安装组里的技能。
+// - sharedGroup: 只因与别的 Agent 共用目录、由对方作用域的组安装带进来的技能（本作用域既没有这个组的组安装也没有直接安装）。
+// - identical: 内容与库里技能一模一样、但不是 app 装的文件夹（如提交在项目仓库里或指向外部目录的符号链接）。
+// skills 是要列的（搜索时只留匹配的），all 是不搜索时这一节的全部技能，节标题按它数个数；节内按技能名排序。
+export type ScopeHereSection =
+  | { key: string; kind: "group"; group: Group; skills: Skill[]; all: Skill[] }
+  | { key: string; kind: "direct"; skills: Skill[]; all: Skill[] }
+  | { key: string; kind: "sharedGroup"; skills: Skill[]; all: Skill[] }
+  | { key: string; kind: "identical"; skills: Skill[]; all: Skill[] };
+
+// ScopeListing 是作用域页要列的，分上下两块。上面是 Agent 在这里看得到的：按在本作用域的存在方式分节(hereSections)、
 // 装在这里的未纳管技能，以及项目里来自同一个 Agent 全局的(Agent 在项目里也看得到，不再出现在别处)。
 // 目录列表相同、合成一处的几个 Agent 合成一处时，来自全局的是这几个 Agent 全局的合起来。
-// 下面是库里没装在这里的技能，同样按集合或组分节(notHereSections);notHereSkills 是其中的技能，按节的先后、一个技能只算一次。
-// 搜索时都只留匹配的;hereCount 是上面那块里库里的技能个数，含和库里一样、不是库装的那几个(identicalIn)。
+// 下面是库里没装在这里的技能，按集合或组分节(notHereSections);notHereSkills 是其中的技能，按节的先后、一个技能只算一次。
+// 搜索时都只留匹配的;hereCount 是上面那块里库里的技能个数（一个技能在几个已组安装的组里只算一次），含和库里一样、不是库装的那几个(identicalIn)。
 export interface ScopeListing {
-  hereSections: SkillSection[];
+  hereSections: ScopeHereSection[];
   hereUnmanaged: UnmanagedSkill[];
   global: Skill[];
   globalUnmanaged: UnmanagedSkill[];
@@ -174,11 +199,51 @@ export interface ScopeListing {
   hereCount: number;
 }
 
-function scopeListing(s: Snapshot, key: ScopeKey, arrange: Arrange, search: string): ScopeListing {
+function scopeHereSections(s: Snapshot, key: ScopeKey, installedIDs: ReadonlySet<SkillID>, identicalIDs: ReadonlySet<SkillID>, search: string): ScopeHereSection[] {
+  const hit = (x: Skill) => matches(search, x);
+  const installed = s.skills.filter((x) => installedIDs.has(x.id));
+  const sections: ScopeHereSection[] = [];
+  const inGroups = new Set<SkillID>();
+  for (const group of s.groups) {
+    if (!groupInstallIn(s, group, key)) continue;
+    const members = new Set(group.members ?? []);
+    const all = sortSkillsByName(s, installed.filter((x) => members.has(x.id)));
+    all.forEach((x) => inGroups.add(x.id));
+    const skills = all.filter(hit);
+    if (skills.length > 0 || !search.trim()) {
+      sections.push({ key: `${key}:scope-group-${group.id}`, kind: "group", group, skills, all });
+    }
+  }
+  const remaining = installed.filter((x) => !inGroups.has(x.id));
+  const isSharedGroupOnly = (x: Skill) => {
+    const places = placesAt(s, x.id, key);
+    return places.length > 0 && !places.some((p) => p.direct) && places.some((p) => (p.groups?.length ?? 0) > 0);
+  };
+  const directAll = sortSkillsByName(s, remaining.filter((x) => !isSharedGroupOnly(x)));
+  const directSkills = directAll.filter(hit);
+  if (directSkills.length > 0) {
+    sections.push({ key: `${key}:scope-direct`, kind: "direct", skills: directSkills, all: directAll });
+  }
+  const sharedGroupAll = sortSkillsByName(s, remaining.filter(isSharedGroupOnly));
+  const sharedGroupSkills = sharedGroupAll.filter(hit);
+  if (sharedGroupSkills.length > 0) {
+    sections.push({ key: `${key}:scope-shared-group`, kind: "sharedGroup", skills: sharedGroupSkills, all: sharedGroupAll });
+  }
+  const identicalAll = sortSkillsByName(s, s.skills.filter((x) => identicalIDs.has(x.id)));
+  const identicalSkills = identicalAll.filter(hit);
+  if (identicalSkills.length > 0) {
+    sections.push({ key: `${key}:scope-identical`, kind: "identical", skills: identicalSkills, all: identicalAll });
+  }
+  return sections;
+}
+
+function scopeListing(s: Snapshot, key: ScopeKey, notHereArrange: Arrange, search: string): ScopeListing {
   const hit = (x: { name: string; skill_name?: string; description?: string }) => matches(search, x);
   // 和库里某个技能一样的未纳管文件夹(identicalIn)就是那个技能：列在上面库里的技能里，不进"不在技能库里"。
   const split = splitIdentical(unmanagedIn(s, key));
-  const hereIDs = new Set([...placesIn(s, key).map((p) => p.skill_id), ...split.identical.map((u) => u.skill_id!)]);
+  const installedIDs = new Set(placesIn(s, key).map((p) => p.skill_id));
+  const identicalIDs = new Set(split.identical.map((u) => u.skill_id!).filter((id) => !installedIDs.has(id)));
+  const hereIDs = new Set([...installedIDs, ...identicalIDs]);
   const globalKeys = globalScopesSeenFrom(s, key);
   const globalIDs = new Set(
     s.skillScopes.filter((p) => globalKeys.includes(scopeKey(p.scope)) && !hereIDs.has(p.skill_id)).map((p) => p.skill_id),
@@ -192,16 +257,17 @@ function scopeListing(s: Snapshot, key: ScopeKey, arrange: Arrange, search: stri
   });
   const byName = (a: { name: string }, b: { name: string }) => collator.compare(a.name, b.name);
   const here = s.skills.filter((x) => hereIDs.has(x.id));
-  const notHereSections = arrangeSkills(s, arrange, search, {
+  const effectiveArrange = s.groups.length > 0 ? notHereArrange : "collection";
+  const notHereSections = arrangeSkills(s, effectiveArrange, search, {
     skills: s.skills.filter((x) => !hereIDs.has(x.id) && !globalIDs.has(x.id)),
     emptyGroups: false,
     scope: key,
     notHere: true,
   });
   return {
-    hereSections: arrangeSkills(s, arrange, search, { skills: here, emptyGroups: false, scope: key }),
+    hereSections: scopeHereSections(s, key, installedIDs, identicalIDs, search),
     hereUnmanaged: split.unmanaged.filter(hit).sort(byName),
-    global: sortSkills(s, s.skills.filter((x) => globalIDs.has(x.id) && hit(x))),
+    global: sortSkillsByName(s, s.skills.filter((x) => globalIDs.has(x.id) && hit(x))),
     globalUnmanaged: globalUnmanaged.filter(hit).sort(byName),
     notHereSections,
     notHereSkills: [...new Set(notHereSections.flatMap((x) => x.skills))],
@@ -287,7 +353,7 @@ export function projectSkillCount(s: Snapshot, project: ProjectID): number {
   return projectCount(projectAgents(s, project, ""));
 }
 
-export function pageListing(s: Snapshot, page: Page, arrange: Arrange, search: string): PageListing {
+export function pageListing(s: Snapshot, page: Page, arrange: Arrange, search: string, notHereArrange: Arrange = arrange): PageListing {
   if (page.kind === "graph") {
     const members = graphMembers(s, page.set) ?? [];
     return { kind: "graph", set: page.set, members, total: members.length, results: members.length };
@@ -298,8 +364,8 @@ export function pageListing(s: Snapshot, page: Page, arrange: Arrange, search: s
     return { kind: "updates", skills, total: todo.length, results: skills.length };
   }
   if (page.kind === "scope") {
-    const all = scopeListing(s, page.scope, arrange, "");
-    const listing = search.trim() ? scopeListing(s, page.scope, arrange, search) : all;
+    const all = scopeListing(s, page.scope, notHereArrange, "");
+    const listing = search.trim() ? scopeListing(s, page.scope, notHereArrange, search) : all;
     const global = (l: ScopeListing) => l.global.length + l.globalUnmanaged.length;
     return {
       kind: "scope",

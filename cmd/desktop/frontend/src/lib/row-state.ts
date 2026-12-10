@@ -41,10 +41,12 @@ export interface RowState {
   plain?: Plain;
 }
 
-// RowAt 是作用域页、项目页上的一行所在的作用域;fromGlobal 表示这一行是同一个 Agent 全局装的(项目里也看得到)。技能库页的行没有。
+// RowAt 是作用域页、项目页上的一行所在的作用域;fromGlobal 表示这一行是同一个 Agent 全局装的(项目里也看得到);
+// viaGroup 是这一行所在的已组安装的组名：节标题已经说明随这个组安装，最后一列不再重复写它。技能库页的行没有。
 export interface RowAt {
   scope: ScopeKey;
   fromGlobal?: boolean;
+  viaGroup?: string;
 }
 
 // RowInstall 是一个技能在这一行所在作用域(at;技能库页的行没有)的安装情况，技能库页的行都为空:
@@ -124,7 +126,7 @@ export function skillRowState(s: Snapshot, skill: Skill, install: RowInstall, el
   ];
   const alerts = [...own, ...(foreign ? [] : skillAlerts(s, skill, install))].filter((x): x is RowAlert => !!x);
   if (!at) return { alerts: inOrder(alerts, true), plain: sourceState(skill).kept ? { text: t.keptDeleted, title: t.keptDeletedTitle } : undefined };
-  if (!identical) return { alerts: inOrder(alerts, true), plain: scopePlain(install, !!at.fromGlobal) };
+  if (!identical) return { alerts: inOrder(alerts, true), plain: scopePlain(install, at) };
   // 这里那一份不是 app 装的：先写这一句和归谁管，提醒只跟一个图标;和库里的旧版本一样时标出来。归项目仓库、作者自己管的不跟库里的版本走，和旧版本一样也不提醒。
   const state = identicalState(skill, identical, s.info.home_dir);
   const stale = skillScopeStatus({ status: SkillScopeStatus.SkillScopeStale });
@@ -205,11 +207,18 @@ export function updateAlerts(skill: Skill): RowAlert[] {
   return items.filter((x): x is RowAlert => !!x);
 }
 
-// scopePlain 是作用域页一行没有提醒时最后一列写的：直接安装是常态，不写;随组安装写随哪几个组，来自全局写来自全局。
-function scopePlain({ place, direct, via }: RowInstall, fromGlobal: boolean): Plain | undefined {
+// scopePlain 是作用域页一行没有提醒时最后一列写的：直接安装是常态，不写;在已组安装的组节里时，不再重复写这个组，
+// 另有直接安装或还随其他组安装时才写出来;不在组节里时随组安装写随哪几个组;来自全局写来自全局。
+function scopePlain({ place, direct, via }: RowInstall, at: RowAt): Plain | undefined {
   const t = messages().list;
-  if (fromGlobal) return { text: t.fromGlobal, title: t.sectionGlobalTitle };
-  if (!place || !via.length) return undefined;
+  if (at.fromGlobal) return { text: t.fromGlobal, title: t.sectionGlobalTitle };
+  if (!place) return undefined;
+  if (at.viaGroup) {
+    const others = via.filter((g) => g !== at.viaGroup);
+    if (!direct && !others.length) return undefined;
+    return { text: t.hereStateAlso(direct, others) };
+  }
+  if (!via.length) return undefined;
   return { text: t.hereState(direct, via) };
 }
 

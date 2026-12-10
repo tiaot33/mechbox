@@ -1305,7 +1305,10 @@ await step("右栏点作用域打开作用域页，开关安装 beta", async () 
   assert(fs.existsSync(path.join(dir, "beta", "SKILL.md")), `磁盘上应有 ${dir}/beta`);
 });
 
-await step("作用域页：上面是装在这里的，下面是库里没装在这里的，两块都按集合分节", async () => {
+await step("作用域页：上面按存在方式分节(无顶部分节切换)，下面是库里没装在这里的(可独立切换按集合/按组)", async () => {
+  assert.equal(await page.locator(".arrange-seg").count(), 0, "作用域页顶部不再放技能库页的按集合/按组切换");
+  const direct = page.locator('.a-list .in-use > .list-section[data-section$=":scope-direct"]');
+  assert.equal(await direct.locator(".section-name").textContent(), "直接安装", "单独安装的技能归入「直接安装」节");
   const above = page.locator('.a-list .in-use > .list-section .skill-row');
   assert.deepStrictEqual(await above.evaluateAll((rows) => rows.map((r) => r.dataset.name)), ["beta"], "上面那块只有装在这里的 beta");
   assert.equal(await above.locator('[role="switch"][aria-checked="true"]').count(), 1, "上面那块的开关都开着");
@@ -1313,7 +1316,12 @@ await step("作用域页：上面是装在这里的，下面是库里没装在�
   assert((await below.count()) >= 2, "下面那块列出库里没装在这里的");
   assert.equal(await below.locator('[role="switch"][aria-checked="true"]').count(), 0, "下面那块的开关都关着");
   assert.equal(await below.filter({ hasText: /^beta/ }).count(), 0, "beta 不在下面那块");
-  assert((await page.locator(".a-list .not-here .list-section[data-section*=\":not-here:collection-\"]").count()) >= 1, "下面那块按集合分节");
+  assert((await page.locator(".a-list .not-here .list-section[data-section*=\":not-here:collection-\"]").count()) >= 1, "下面那块默认按集合分节");
+  // 下面那块自己的按集合/按组切换只影响下面那块，不改变上面的存在方式分节。
+  await page.locator(".not-here-arrange-seg button", { hasText: "按组" }).click();
+  assert((await page.locator(".a-list .not-here .list-section[data-section*=\":not-here:group-\"]").count()) >= 1, "下面那块可独立切到按组分节");
+  assert.equal(await direct.count(), 1, "切下面那块不影响上面按存在方式分节");
+  await page.locator(".not-here-arrange-seg button", { hasText: "按集合" }).click();
   assert((await page.locator(".scope-sees").textContent()).includes("Codex 全局目录里有 1 个技能"), "摘要写出全局目录里有几个");
   // 下面那块默认折成一行，写出个数;展开状态按作用域记着。
   await page.locator(".a-list .not-here-fold").click();
@@ -1323,24 +1331,28 @@ await step("作用域页：上面是装在这里的，下面是库里没装在�
   await showNotHere();
 });
 
-await step("组安装(摘要里的组开关)→ 随组安装 → 卸载组安装", async () => {
+await step("组安装(摘要里的组开关)→ 已组安装的组节 → 卸载组安装", async () => {
   await page.locator(".gchip", { hasText: "前端调试" }).click();
   await toast("已把「前端调试」组安装到");
   await settle();
-  assert((await card("alpha").locator(".skill-state", { hasText: "随「前端调试」安装" }).count()) === 1, "alpha 应随组安装");
+  const groupSec = page.locator('.a-list .in-use > .list-section[data-section*=":scope-group-"]', { has: page.locator(".section-name", { hasText: /^前端调试$/ }) });
+  assert.equal(await groupSec.count(), 1, "本作用域已组安装的组自成一节");
+  assert.equal(await groupSec.locator('.skill-row[data-name="alpha"]').count(), 1, "alpha 在「前端调试」组节里");
+  assert.equal(await groupSec.locator('.skill-row[data-name="alpha"] .skill-state').count(), 0, "在组节里不再每行重复写随这个组安装");
   assert((await page.locator('.gchip[data-state="on"]', { hasText: "前端调试" }).count()) === 1, "组开关应为 on");
   // 只随组安装：开关开着(Agent 在用),点了不改安装，说明怎样在这里不用它。
-  const sw = card("alpha").locator('[role="switch"]');
+  const sw = groupSec.locator('.skill-row[data-name="alpha"] [role="switch"]');
   assert.equal(await sw.getAttribute("aria-checked"), "true", "随组安装的开关应开着");
   await sw.click();
   await toast("「alpha」随「前端调试」安装。要在这里不用它");
   assert.equal(await sw.getAttribute("aria-checked"), "true", "点了不改安装");
-  // 卸载整组的组安装一点就生效，容易误点：总是先确认，写出会从这里卸载几个。
-  await page.locator(".gchip", { hasText: "前端调试" }).click();
+  // 卸载整组的组安装一点就生效，容易误点：总是先确认，写出会从这里卸载几个（组节标题上也能直接卸载）。
+  await groupSec.locator(".scope-group-uninstall").click();
   await modal().getByText("只随这个组装的技能会从").waitFor();
   await btn(modal(), "卸载").click();
   await toast("已卸载「前端调试」");
   await settle();
+  assert.equal(await groupSec.count(), 0, "卸载组安装后该组节消失");
   assert.equal(await card("alpha").locator('[role="switch"]').getAttribute("aria-checked"), "false", "卸载后 alpha 应未安装");
 });
 
@@ -1384,8 +1396,8 @@ await step("未记录的外来文件夹：安装计划发现后询问覆盖", as
 
 await step("作用域页上面那块的节只有装在这里的;点项目打开项目页，按 Agent 列出项目里装的技能，箭头只展开收起", async () => {
   await selectScope("Claude Code", "proj-a");
-  const sections = page.locator('.a-list .in-use > .list-section[data-section*=":collection-"]');
-  assert((await sections.count()) >= 1, "上面那块有集合的节");
+  const sections = page.locator('.a-list .in-use > .list-section[data-section$=":scope-direct"]');
+  assert.equal(await sections.count(), 1, "上面那块有直接安装一节");
   for (const sec of await sections.all()) {
     const rows = await sec.locator(".skill-row").count();
     assert.equal(await sec.locator('.skill-row [role="switch"][aria-checked="true"]').count(), rows, "上面那块的节里都是装在这里的");
@@ -2969,7 +2981,7 @@ await step("勾选几个技能一起操作：节标题全选、Shift 勾一段�
   const uninstallHere = async () => {
     await selectScope("Codex", "proj-b");
     assert((await bar.count()) === 0, "换页后勾选清空");
-    await mine().locator(".section-pick").click();
+    await page.locator('.a-list .in-use > .list-section[data-section$=":scope-direct"] .section-pick').click();
     await picked(3);
     await btn(bar, "从这里卸载").click();
     await modal().locator('[data-slot="dialog-title"]', { hasText: "从 Codex · proj-b 卸载 3 个技能" }).waitFor();

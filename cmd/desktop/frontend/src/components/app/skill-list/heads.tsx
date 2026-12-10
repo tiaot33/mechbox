@@ -4,7 +4,7 @@ import { useT } from "@/lib/i18n";
 import { useSnapshot } from "@/lib/library";
 import { agentName, parseScope, placeOf, projectName, scopeOf, type ScopeKey } from "@/lib/scope";
 import { agentNameIn, directoriesAt, scopeLabel, scopeReaders } from "@/lib/places";
-import { groupInstallIn, groupStateIn, editedHere, needsRepair, reinstallLevel, skillCount, skillScopeIn, placesIn } from "@/lib/installs";
+import { groupInstallIn, groupStateIn, editedHere, needsRepair, reinstallLevel, skillCount, placesAt, placesIn } from "@/lib/installs";
 import { joinUnder, shortPath, wslTitle } from "@/lib/paths";
 import { extraCopy, splitIdentical, unmanagedIn, fetchable } from "@/lib/unmanaged";
 import type { Level } from "@/lib/level";
@@ -103,7 +103,7 @@ export function ScopeSummary({ scope, directory, here, global }: { scope: ScopeK
             const size = g.members?.length ?? 0;
             // 组在这里的情况直接写出来：组安装了写「已组安装」,有成员没装上(被占用时跳过)时写出装上了几个;
             // 没有组安装时写成员里装在这里的有几个(直接安装的也算)。
-            const here = (g.members ?? []).filter((id) => !!skillScopeIn(s, id, scope)).length;
+            const here = (g.members ?? []).filter((id) => placesAt(s, id, scope).length > 0).length;
             return (
               <button
                 type="button"
